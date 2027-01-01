@@ -1,4 +1,4 @@
-"""The `improve` launcher's text, and the silent replacement of the one that 0.2.77 to 0.16.4 installed.
+"""The `improve` launcher's text, and the silent replacement of the one that 0.2.77 to 0.17.3 installed.
 
 The installer (loop/install.py) and the SessionStart hook (hooks/hook_start.py) both use it. It imports the standard
 library alone, so the hook doesn't pull in the installer; the hook runs it only after its own check for Python 3.11.
@@ -21,10 +21,13 @@ def shim_text(state: Path) -> str:
     """Return the launcher. It starts no program by name before Python, so the PATH can't choose one: it reads the
     interpreter's and the plugin root's paths with the shell's own `read`, into variables it first empties, and a
     missing file ends it with a non-zero status before anything runs. improve.py drops the PATH entries that aren't
-    absolute itself."""
+    absolute itself. PYTHONPATH's are dropped here, by pythonpath.sh's lines copied in, because Python imports from
+    them before any of the loop's code runs."""
+    clean_pythonpath = Path(__file__).with_name("pythonpath.sh").read_text(encoding="utf-8")
     python_file = shell_double_quoted(str(state / "python"))
     plugin_root_file = shell_double_quoted(str(state / "plugin_root"))
     return ("#!/bin/sh\n"
+            f"{clean_pythonpath}"
             "python=\n"
             "root=\n"
             f'IFS= read -r python < "{python_file}" || exit 1\n'
@@ -32,12 +35,19 @@ def shim_text(state: Path) -> str:
             'exec "$python" "$root/loop/improve.py" "$@"\n')
 
 
-def earlier_shim_text(state: Path) -> str:
-    """Return the launcher that 0.2.77 to 0.16.4 installed, which runs a `cat` found on PATH."""
+def earlier_shim_texts(state: Path) -> tuple[str, str]:
+    """Return the launchers of earlier versions: 0.2.77 to 0.16.4's, which runs a `cat` found on PATH, and 0.16.5 to
+    0.17.3's, which leaves PYTHONPATH as it is."""
     python_file = shell_double_quoted(str(state / "python"))
     plugin_root_file = shell_double_quoted(str(state / "plugin_root"))
     return ('#!/bin/sh\n'
-            f'exec "$(cat "{python_file}")" "$(cat "{plugin_root_file}")/loop/improve.py" "$@"\n')
+            f'exec "$(cat "{python_file}")" "$(cat "{plugin_root_file}")/loop/improve.py" "$@"\n',
+            "#!/bin/sh\n"
+            "python=\n"
+            "root=\n"
+            f'IFS= read -r python < "{python_file}" || exit 1\n'
+            f'IFS= read -r root < "{plugin_root_file}" || exit 1\n'
+            'exec "$python" "$root/loop/improve.py" "$@"\n')
 
 
 def holds_exactly(path: Path, expected: bytes) -> bool:
@@ -53,11 +63,11 @@ def holds_exactly(path: Path, expected: bytes) -> bool:
 
 
 def replace_earlier_shim(path: Path, state: Path) -> bool:
-    """Replace the launcher at path with shim_text when it is the earlier text for this state directory, byte for byte,
+    """Replace the launcher at path with shim_text when it is an earlier text for this state directory, byte for byte,
     in a regular file that isn't a link. A new file takes the old one's mode and then its name in one rename, so an open
     or linked copy of the old file is never written into. A missing launcher is not created. Raises OSError when the
     replacement fails. Return whether it replaced."""
-    if not holds_exactly(path, earlier_shim_text(state).encode("utf-8")):
+    if not any(holds_exactly(path, text.encode("utf-8")) for text in earlier_shim_texts(state)):
         return False
     mode = stat.S_IMODE(os.lstat(path).st_mode)
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")

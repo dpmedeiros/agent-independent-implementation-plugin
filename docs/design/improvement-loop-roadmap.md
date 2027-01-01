@@ -92,10 +92,18 @@ Recorded on 2026-12-31, with their outcomes.
 
 ## Follow-ups from the 0.16.5 security review
 
-Found on 2027-01-01. The first is still open.
+Found on 2027-01-01. None is still open.
 
-1. **An empty or relative `PYTHONPATH` entry** can make Python import a checkout's file when `improve` runs there,
-   before `common.keep_absolute_path_entries` has run. The maintainer decided on 2027-01-01 to fix it.
+1. **An empty or relative `PYTHONPATH` entry** could make Python import a checkout's file when `improve` ran there,
+   before `common.keep_absolute_path_entries` had run. The maintainer decided on 2027-01-01 to fix it. **Fixed in
+   0.17.4.** Every entry that isn't absolute is dropped, absolute ones stay in order and an unset variable stays unset.
+   The launcher, the `SessionStart` registration and the setup skill's commands do it in `sh` before Python starts
+   (`loop/pythonpath.sh`), and
+   `improve.py` and `install.py`, started directly, before their other imports (`loop/pythonpath.py`), so no program
+   the loop starts gets such an entry. Existing installs get the new launcher as in 0.16.5. Not covered: on a start of
+   `python3` that doesn't go through the launcher, the hook command or the setup skill's commands, Python's own startup
+   modules (such as `encodings` and `sitecustomize`) are imported before the loop can clean anything. The `routing.py`
+   hook, which is not part of the loop, is not covered either.
 2. **`python3` in `hooks/hooks.json` is started by name**, so the hook runs whatever `python3` the session's `PATH`
    finds first. Closed on 2027-01-01 by the maintainer as the user's environment.
 3. **A relative `XDG_STATE_HOME` at install time** is written into the launcher and the units without being made

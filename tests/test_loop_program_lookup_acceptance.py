@@ -442,6 +442,66 @@ class LauncherReplacementTests(LauncherTestCase):
         self.assertEqual(os.listdir(self.shim.parent), ["improve"])
 
 
+# The launcher 0.16.5 to 0.17.3 installed, which leaves PYTHONPATH as it is.
+PYTHONPATH_LAUNCHER = ('#!/bin/sh\n'
+                       'python=\n'
+                       'root=\n'
+                       'IFS= read -r python < "{python}" || exit 1\n'
+                       'IFS= read -r root < "{root}" || exit 1\n'
+                       'exec "$python" "$root/loop/improve.py" "$@"\n')
+
+
+def pythonpath_launcher(state):
+    return PYTHONPATH_LAUNCHER.format(python=install.shell_double_quoted(str(state / "python")),
+                                      root=install.shell_double_quoted(str(state / "plugin_root"))).encode("utf-8")
+
+
+class PythonPathLauncherReplacementTests(LauncherTestCase):
+    """SessionStart rewrites the launcher of 0.16.5 to 0.17.3 too."""
+
+    def setUp(self):
+        super().setUp()
+        self.own = self.plugin_copy(self.plugins / "own", "0.17.4")
+        self.record(self.own)
+        self.current = install.shim_text(self.state).encode("utf-8")
+
+    def test_given_the_0_17_3_launcher_when_a_session_starts_then_it_is_replaced_and_keeps_its_mode(self):
+        # Given
+        self.write_launcher(pythonpath_launcher(self.state), mode=0o700)
+
+        # When
+        result = self.run_hook(self.own)
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(result.stderr, "")
+        self.assertNotEqual(self.current, pythonpath_launcher(self.state))
+        self.assertEqual(self.shim.read_bytes(), self.current)
+        self.assertEqual(stat.S_IMODE(self.shim.lstat().st_mode), 0o700)
+        self.assertEqual(os.listdir(self.shim.parent), ["improve"])
+        (self.own / "loop" / "improve.py").write_text(RECORDING_IMPROVE, encoding="utf-8")
+        self.assertRuns(self.own, self.run_launcher())
+
+    def test_given_a_changed_or_current_launcher_when_a_session_starts_then_it_is_left_alone(self):
+        old = pythonpath_launcher(self.state)
+        for label, content in {"one byte changed": old.replace(b'"$@"', b'"$*"'), "one byte added": old + b"\n",
+                               "one byte removed": old[:-1], "the current launcher": self.current}.items():
+            with self.subTest(label):
+                # Given
+                self.write_launcher(content)
+                before = self.shim.stat()
+
+                # When
+                result = self.run_hook(self.own)
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertEqual(result.stderr, "")
+                after = self.shim.stat()
+                self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+                self.assertEqual(self.shim.read_bytes(), content)
+
+
 class LauncherTests(LauncherTestCase):
     """The new launcher starts no program by name before Python."""
 

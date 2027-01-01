@@ -7,23 +7,32 @@ install.py [--repos PATH ...] [--marketplace PATH] [--search DIR] [--timer] [--y
 off first.
 """
 
-import argparse
-import json
 import os
-from pathlib import Path
-import re
-import shutil
 import sys
-import tempfile
-import textwrap
-from typing import NamedTuple
 
 sys.dont_write_bytecode = True
+# Before any other import: a relative PYTHONPATH entry would let a file in the working directory stand in for a module.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+from loop import pythonpath  # noqa: E402
+
+del sys.path[0]
+if __name__ == "__main__":
+    pythonpath.keep_absolute_entries()
+
+import argparse  # noqa: E402
+import json  # noqa: E402
+from pathlib import Path  # noqa: E402
+import re  # noqa: E402
+import shutil  # noqa: E402
+import tempfile  # noqa: E402
+import textwrap  # noqa: E402
+from typing import NamedTuple  # noqa: E402
+
 SUPPORTED_PLATFORMS = ("linux", "darwin")
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN_ROOT))
 
-# The loop package imports modules Windows lacks, such as fcntl, so this check comes before any import of it.
+# Parts of the loop package import modules Windows lacks, such as fcntl, so this check comes before any import of them.
 if sys.platform not in SUPPORTED_PLATFORMS:
     print("improvement loop isn't supported on this platform; it supports macOS, Linux and Windows through WSL2",
           file=sys.stderr)

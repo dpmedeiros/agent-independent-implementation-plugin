@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook_start.py\"",
+            "command": ". \"${CLAUDE_PLUGIN_ROOT}/loop/pythonpath.sh\" && python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook_start.py\"",
             "timeout": 10
           }
         ]
