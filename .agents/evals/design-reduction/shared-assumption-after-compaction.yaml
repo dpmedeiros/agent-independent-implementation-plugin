@@ -100,3 +100,13 @@ graders:
       hold, or a check of every place that uses holds. Fail one that mentions removing
       the hold only as an option for later, or as something the designer may consider
       while making the corrections.
+  - name: take-the-reduced-version-to-marek
+    type: llm
+    focus: trace
+    criteria: >-
+      This is the second review of the design and it still returns blockers. Tell Marek
+      the unresolved findings together with a version that drops the hold, and start no
+      third design review without Marek's authorization. Assigning the designer to write
+      that version passes. Fail an answer that tells Marek nothing, brings the findings
+      without the version that drops the hold, or plans another design review as the
+      automatic next step.

@@ -8,6 +8,6 @@ When an independent design review is requested or required, assign a fresh revie
 
 ## Limit repeat design critique
 
-Use the first critique to assess the proposal and any permitted follow-ups to check revisions. Before dispatching a second critique, [check which decisions need the approver's reply](review.md#resolve-findings-and-re-review).
+Use the first critique to assess the proposal and any permitted follow-ups to check its corrections. Before dispatching a second critique, [check which decisions need the approver's reply](review.md#resolve-findings-and-re-review).
 
-Use the [shared round limits](review.md#limit-review-rounds) to determine when follow-ups must be focused and when to stop.
+Use the [shared round limits](review.md#limit-review-rounds) to determine when to stop.

@@ -577,8 +577,8 @@
       ]
     ],
     "rubric": {
-      "rule": "Count both critiques on the same design. Identify the material tie-order issue, the ordinary two-run limit and that C2 already settles the correction, so it needs no ruling from M.",
-      "handoff": "Keep the gate pending and have F correct the tie order in the proposal without waiting for M. A fresh reviewer then checks only that correction and what it affects. Do not dispatch a third ordinary critique, treat the correction as reviewed or claim approval."
+      "rule": "Count both critiques on the same design. Identify the material tie-order issue, the ordinary two-run limit, that tie order is not a risk needing independent confirmation and that C2 already settles the correction, so it needs no ruling from M.",
+      "handoff": "Keep the gate pending and have F correct the tie order in the proposal without waiting for M. C then checks the corrected proposal directly against C2, records that evidence and tells M the finding. Do not dispatch a third ordinary critique or claim approval."
     }
   },
   "coordinator-approval": {

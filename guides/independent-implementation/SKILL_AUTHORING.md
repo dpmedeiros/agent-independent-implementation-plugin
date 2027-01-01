@@ -22,7 +22,7 @@ Automate repeatable checks and actions where errors, repetition or consequences 
 
 ## Evaluate guidance changes
 
-Plan and run affected behavioral evals on the proposed revision, including changes to scripts and reading paths. Add cases for changed or uncovered behavior. For preserved behavior, explain which expectations still apply and why. Use realistic inputs and grade observable decisions, actions or outcomes. Cover the failure, a nearby valid case and a different application of shared rules.
+Behavioral evals are required when a change alters a decision, action or output the agent is expected to make. A mechanical edit that alters none (for example a corrected path, a command prefix, a renamed file or a typo) needs no eval; say in the handoff why it is mechanical. Where evals are required, plan and run the affected ones on the proposed revision, including for changes to scripts and reading paths. Add cases for changed or uncovered behavior. For preserved behavior, explain which expectations still apply and why. Use realistic inputs and grade observable decisions, actions or outcomes. Cover the failure, a nearby valid case and a different application of shared rules.
 
 Fix inputs and grading criteria before comparing revisions in fresh sessions with equivalent settings and tools. For description changes include a held-out prompt with independent wording. Claim improvement only if held-out performance holds or improves. Respect authorization and run limits. Record revisions, cases and outcomes. Resolve regressions and rerun affected cases. Report unavailable runs and leave verification pending.
 
@@ -34,6 +34,6 @@ Before handoff obtain formal independent implementation review under the [review
 
 At design review check the proposed workflow and verification plan. At final implementation and integration review check the shipped workflow even without a reviewed design. Unmet criteria block approval.
 
-- Reconcile changed and uncovered behavior with the maintained case inventory. Verify authorization, run limits, grading and threshold results for every required case on the exact candidate. State separately what observed behavior and offline checks establish and what remains unverified.
+- Where [evals are required](#evaluate-guidance-changes), reconcile changed and uncovered behavior with the maintained case inventory. Verify authorization, run limits, grading and threshold results for every required case on the exact candidate. State separately what observed behavior and offline checks establish and what remains unverified.
 - Trace entry points through handoffs, including isolated readers. Verify rule access, automation, result checks, authorization and opportunities to remove redundant work while preserving controls and coverage.
 - For plugins verify packaging, dependencies, hook registration, installation and loading on supported hosts under project release rules.

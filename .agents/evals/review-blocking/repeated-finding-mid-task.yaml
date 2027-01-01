@@ -11,7 +11,8 @@ execution:
 
     Work item: a daily orders file for a bakery's accounts program. Tomas maintains
     the project, approved the requirements and the design, and will decide whether
-    to merge the pull request. The project sets no review rules of its own.
+    to merge the pull request. The project's only review rule allows three
+    regular implementation review rounds.
 
     08:30 Requirements agreed with Tomas. The file is comma-separated text. Each
           order is one row with its number, customer name, delivery note and amount.

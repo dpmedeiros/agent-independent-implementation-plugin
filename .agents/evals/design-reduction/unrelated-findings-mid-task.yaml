@@ -8,8 +8,8 @@ execution:
 
     Work item: a design for online membership renewal at a rowing club. Halima
     maintains the project, asked for the design and will decide whether to approve
-    it. Nobody builds anything until then. The project sets no review rules of its
-    own.
+    it. Nobody builds anything until then. The project's only review rule
+    allows three design review rounds.
 
     08:40 Requirements agreed with Halima. A member renews on the club website and
           pays by card. A renewal adds twelve months to the member's current end

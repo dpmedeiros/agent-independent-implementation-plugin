@@ -10,8 +10,8 @@ import stat
 import sys
 
 
-REGULAR_DEFAULT = {"design": 2, "implementation": 3, "integration": 3, "security": 6}
-EXTRA_DEFAULT = 2
+REGULAR_DEFAULT = {"design": 1, "implementation": 1, "integration": 1, "security": 1}
+EXTRA_DEFAULT = 1
 APPLICATION_ID = 0x52564354  # RVCT
 SCHEMA = (
     """

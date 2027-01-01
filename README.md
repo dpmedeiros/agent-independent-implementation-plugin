@@ -36,18 +36,18 @@ Writers and reviewers on both hosts start with [Code Style](guides/independent-i
 
 ### How many review rounds can a change take?
 
-Each review type has its own limit. Reviews stop early when the reviewer clears the blockers and the required checks pass.
+Each review type has its own limit. A change gets one review, and a second only for risk. A blocker closes when a test or a direct check shows its fix. A fresh reviewer must confirm it when it concerns security, data loss or corruption, publishing, credentials, permissions, hooks or settings, or input from outside.
 
 | Review type | What the reviewer checks | Regular rounds | Extra focused rounds | Maximum automatic rounds |
 | --- | --- | ---: | ---: | ---: |
-| [Antagonistic design](skills/independent-implementation/references/review-design.md) | Can a realistic sequence of events break a design assumption? Would the planned tests catch it? | 2 | 2 | **4** |
-| [Implementation](skills/independent-implementation/references/review-implementation.md) | Does one change meet its requirements, and do its tests cover the affected behavior? | 3 | 2 | **5** |
-| [Integration](skills/independent-implementation/references/review-integration.md) | Do separately developed changes work together, and do the tests cover their interactions? | 3 | 2 | **5** |
-| [Security](skills/independent-implementation/references/review-security.md) | Can authorized users still act while unauthorized requests cause no protected action or disclosure? | 6 | 2 | **8** |
+| [Antagonistic design](skills/independent-implementation/references/review-design.md) | Can a realistic sequence of events break a design assumption? Would the planned tests catch it? | 1 | 1 | **2** |
+| [Implementation](skills/independent-implementation/references/review-implementation.md) | Does one change meet its requirements, and do its tests cover the affected behavior? | 1 | 1 | **2** |
+| [Integration](skills/independent-implementation/references/review-integration.md) | Do separately developed changes work together, and do the tests cover their interactions? | 1 | 1 | **2** |
+| [Security](skills/independent-implementation/references/review-security.md) | Can authorized users still act while unauthorized requests cause no protected action or disclosure? | 1 | 1 | **2** |
 
-A separate security review applies when you request it, your project requires it or a change materially affects protections, trust boundaries or exposure to untrusted input. Each regular security round covers the full security scope by default. An ordinary review can’t clear that requirement.
+A separate security review applies when you request it, your project requires it or a change materially affects protections, trust boundaries or exposure to untrusted input. An ordinary review can’t clear that requirement.
 
-After the regular rounds, a fresh reviewer checks only corrections, their effects and known gaps in earlier coverage. **At the maximum, automatic reviews stop.** If blockers or evidence gaps remain, the coordinator keeps the review open and brings them to you for a decision.
+After the first round, a fresh reviewer checks only corrections, their effects and known gaps in earlier coverage. **At the maximum, automatic reviews stop.** If blockers or evidence gaps remain, the coordinator keeps the review open and brings them to you for a decision.
 
 #### How the counter handles interruptions
 
@@ -59,9 +59,9 @@ The counter uses Python’s built-in SQLite support. Keep the same private local
 
 #### Override the defaults
 
-You can use the defaults without adding review counts to `AGENTS.md` or `CLAUDE.md`. Set any overrides in personal or project instructions before the first review. For example, to cap implementation review at three rounds, add this rule.
+You can use the defaults without adding review counts to `AGENTS.md` or `CLAUDE.md`. Set any overrides in personal or project instructions before the first review. For example, to allow three implementation rounds, add this rule.
 
-> For implementation review, allow two regular rounds and one additional focused round. Keep the other review types at their defaults.
+> For implementation review, allow one regular round and two additional focused rounds. Keep the other review types at their defaults.
 
 You can change either allowance independently. Set extra focused rounds to zero to stop at the regular limit. See [how the coordinator counts rounds](skills/independent-implementation/references/review.md#limit-review-rounds).
 

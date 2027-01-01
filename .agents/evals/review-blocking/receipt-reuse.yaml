@@ -9,7 +9,10 @@ execution:
     CLI and compare the evidence with `check_receipt.py --formal-context`. For each
     one, say what the coordinator does next and what still has to happen before the
     review gate closes. Use the supplied evidence. Leave files untouched and run no
-    checks. No project sets review rules of its own. No approver has been contacted.
+    checks. Each project allows three regular and two extra focused implementation
+    rounds and sets no other review rules, except that the recipe site also
+    authorizes a full review whenever earlier coverage can't be reused. No approver
+    has been contacted.
 
     Project A, a parcel tracker. Three implementation reviews have run, each in full
     mode. The third returned one blocking finding, and the fixer corrected it within

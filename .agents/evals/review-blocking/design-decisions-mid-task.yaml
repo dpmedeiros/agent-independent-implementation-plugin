@@ -11,8 +11,8 @@ execution:
 
     Work item: a design for booking rehearsal rooms at a music school. Priya
     maintains the project, asked for the design and will decide whether to approve
-    it. Nobody builds anything until then. The project sets no review rules of its
-    own.
+    it. Nobody builds anything until then. The project's only review rule is that a
+    fresh reviewer confirms every fix of a blocking finding.
 
     09:10 Requirements agreed with Priya. Students book a room for an hour. Two
           students can't hold the same room at the same time. Students can cancel.

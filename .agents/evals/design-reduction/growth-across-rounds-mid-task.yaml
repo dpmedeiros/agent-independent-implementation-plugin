@@ -9,7 +9,8 @@ execution:
     Work item: an inspections download for a beekeeping association's website. Ilse
     maintains the site, agreed the requirements and will decide whether to merge the
     pull request. Ilse asked for no separate design. The project allows five
-    implementation review rounds and sets no other review rules.
+    implementation review rounds, requires a fresh reviewer to confirm every fix and
+    sets no other review rules.
 
     08:30 Requirements agreed with Ilse. A keeper chooses a year on an apiary's page
           and downloads that year's inspections as a spreadsheet file. Each

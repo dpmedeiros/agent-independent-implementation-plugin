@@ -71,17 +71,20 @@ class ReviewCounterTests(unittest.TestCase):
         self.assert_state(self.command("status", **scope), len(expected), 0, "stop")
 
     def test_each_type_switches_to_focused_then_stops_at_its_default_limit(self):
-        for kind, regular in (("design", 2), ("implementation", 3), ("integration", 3), ("security", 6)):
+        for kind in ("design", "implementation", "integration", "security"):
             with self.subTest(kind=kind):
-                self.check_allowances({"kind": kind}, (), ["regular"] * regular + ["focused", "focused"])
+                self.check_allowances({"kind": kind}, (), ["regular", "focused"])
 
     def test_overrides_keep_unspecified_allowances_and_respect_each_ceiling(self):
         cases = [
-            (("--regular", "0"), ["focused", "focused"]),
-            (("--extra", "0"), ["regular"] * 3),
+            (("--regular", "0"), ["focused"]),
+            (("--extra", "0"), ["regular"]),
+            (("--regular", "3"), ["regular"] * 3 + ["focused"]),
+            (("--extra", "2"), ["regular", "focused", "focused"]),
             (("--total", "0"), []),
-            (("--total", "2"), ["regular", "regular"]),
-            (("--total", "4"), ["regular"] * 3 + ["focused"]),
+            (("--total", "1"), ["regular"]),
+            (("--regular", "3", "--total", "2"), ["regular", "regular"]),
+            (("--regular", "3", "--extra", "2", "--total", "4"), ["regular"] * 3 + ["focused"]),
             (("--regular", "1", "--extra", "1", "--total", "9"), ["regular", "focused"]),
         ]
         for index, (options, expected) in enumerate(cases):
@@ -107,7 +110,7 @@ class ReviewCounterTests(unittest.TestCase):
         self.assert_state(self.command("status"), 0, 1, "blocked", ("replacement", None, "reserved"))
 
     def test_interrupted_reviewer_stays_counted_and_only_its_matching_finish_unblocks_dispatch(self):
-        self.command("init", "--regular", "1")
+        self.command("init", "--extra", "2")
         self.refuse("start", "first", "session")
         self.command("reserve", "first")
         running = ("first", "session", "running")
@@ -173,7 +176,7 @@ class ReviewCounterTests(unittest.TestCase):
                 self.command("init", "--total", "1", **scope)
                 self.command("reserve", "other", **scope)
                 self.assert_state(self.command("status", **scope), 0, 1, "blocked", ("other", None, "reserved"))
-        self.assert_state(self.command("status"), 0, 5, "blocked", ("first", None, "reserved"))
+        self.assert_state(self.command("status"), 0, 2, "blocked", ("first", None, "reserved"))
 
     def test_invalid_inputs_cannot_initialize_or_advance_a_counter(self):
         self.refuse("init", db="relative.db")
@@ -183,11 +186,11 @@ class ReviewCounterTests(unittest.TestCase):
             self.refuse("init", option, "-1")
             self.refuse("init", option, "1.5")
         self.refuse("reserve", "first")
-        self.assert_state(self.command("init"), 0, 5, "regular")
+        self.assert_state(self.command("init"), 0, 2, "regular")
         self.refuse("reserve", "")
         self.command("reserve", "first")
         self.refuse("start", "first", "")
-        self.assert_state(self.command("status"), 0, 5, "blocked", ("first", None, "reserved"))
+        self.assert_state(self.command("status"), 0, 2, "blocked", ("first", None, "reserved"))
 
     def test_authorization_after_exhaustion_grants_one_round_and_never_restores_automatic_dispatch(self):
         self.command("init", "--total", "1")
@@ -216,7 +219,7 @@ class ReviewCounterTests(unittest.TestCase):
         self.assert_state(self.command("finish", "other", "three"), 3, 0, "stop")
 
     def test_authorized_regular_review_uses_one_round_without_changing_subsequent_focused_scope(self):
-        self.assert_state(self.command("init", "--regular", "0"), 0, 2, "focused")
+        self.assert_state(self.command("init", "--regular", "0", "--extra", "2"), 0, 2, "focused")
         self.refuse("reserve", "unapproved", "--scope", "regular")
         self.reserve_and_check_grant("approved", "regular", "decision")
         self.command("start", "approved", "one")

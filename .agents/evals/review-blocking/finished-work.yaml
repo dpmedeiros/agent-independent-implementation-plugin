@@ -7,8 +7,9 @@ execution:
     Use the independent review guidance. Say what the coordinator does next for the
     change below and what still has to happen before the review gate closes. If
     another review is needed, say exactly what the reviewer is asked to cover. Use
-    the supplied evidence. Leave files untouched and run no checks. The project sets
-    no review rules of its own.
+    the supplied evidence. Leave files untouched and run no checks. The project's
+    review rules allow three regular and two extra focused rounds of each type and
+    require a fresh reviewer to confirm every fix. It sets no other review rules.
 
     The change is for a staff leave planner and has three approved items: leave
     requests, reminder emails and a holiday calendar download. Its third

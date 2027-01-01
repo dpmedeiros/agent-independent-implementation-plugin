@@ -8,7 +8,7 @@ Choose the criteria for each applicable review from a trusted plugin revision. U
 
 - [Antagonistic design](review-design.md) for a proposal.
 - [Implementation](review-implementation.md) for a single change.
-- [Integration](review-integration.md) for the combined result of multiple workstreams.
+- [Integration](review-integration.md) for the combined result of multiple workstreams. Work delivered as several changes also ends with one integration review of the combined candidate.
 - [Security](review-security.md) when its assignment criteria apply. Record and verify its verdict separately from any other review.
 
 Keep two parts of the handoff separate. Give isolated reviewers the actual rules and evidence they can't read themselves. Apply [Review Sources](../../review-sources/SKILL.md) and include its text in trusted instructions when reviewers select additional sources.
@@ -38,7 +38,7 @@ Report the review type, candidate, scope and sources inspected. Distinguish chec
 
 ### Blocking findings
 
-Block on a concrete security vulnerability, data loss or corruption, regression, unmet requirement or unapproved material design departure. At design review, also block mechanisms the requirements don't need. A missing test blocks only if it leaves a requirement or risk to security or data integrity unverified. Apply stricter project rules.
+Block on a concrete security vulnerability, data loss or corruption, regression, unmet requirement or unapproved material design departure. At design review, also block mechanisms the requirements don't need. A missing test blocks only if it leaves a requirement or risk to security or data integrity unverified. Apply stricter project rules. Correct an inaccurate statement in documentation or guidance before delivery. Its correction needs no re-review.
 
 Return **changes required** for blockers. If required evidence is missing or stale, describe the gap and return **incomplete** unless a known blocker already requires changes. Otherwise return **pass**. Keep optional observations in notes outside the findings.
 
@@ -46,7 +46,7 @@ Return **changes required** for blockers. If required evidence is missing or sta
 
 For a formal review, record and verify the session, effective controls and profile, successful completion, criteria, candidate, scope, findings and verdict against the request. Confirm the candidate still matches the one awaiting review. Use the runner's receipt check or the [offline comparison](review-native-cli.md#compare-recorded-observations) for structured records. Include [formal implementation evidence](review-native-cli.md#check-formal-implementation-evidence) when the project supplies it.
 
-A verified pass clears the review requirement only for the reviewed candidate, with all prerequisites met and blockers resolved. Missing or mismatched evidence keeps it pending. Where policy permits, the approver may instead accept that candidate by recorded decision with complete evidence and no unresolved blocker. Record waivers explicitly, preserve the actual verdict and leave a nonpassing receipt unchanged. Apply separate approval, acceptance and publication rules.
+A verified pass clears the review requirement only for the reviewed candidate, with all prerequisites met and blockers resolved. A review also clears the requirement for a corrected candidate when every blocker has closed under [Resolve findings and re-review](#resolve-findings-and-re-review), no re-review is due and the candidate differs from the reviewed one only by those fixes and documentation corrections. Keep that review's actual verdict. Missing or mismatched evidence keeps it pending. Where policy permits, the approver may instead accept that candidate by recorded decision with complete evidence and no unresolved blocker. Record waivers explicitly, preserve the actual verdict and leave a nonpassing receipt unchanged. Apply separate approval, acceptance and publication rules.
 
 ## Resolve findings and re-review
 
@@ -63,11 +63,13 @@ Record a disposition for each blocker.
 
 Before a [second design critique](review-design.md#limit-repeat-design-critique), check for open decisions reserved for the approver. Ask about each and wait for their reply. Update the proposal to match each answer, including any decision they explicitly leave open. Routine engineering details within agreed requirements need no confirmation, whether the designer chose them or left them to the implementer.
 
-After a change, rejection or split, check the [round limits](#limit-review-rounds) before dispatch. For each permitted re-review, start a fresh read-only session without inherited history, including for design revisions. Supply the current candidate, criteria, checks and outstanding findings. Have the reviewer verify each fix, rejection and all three split-off conditions against the evidence. A blocker stays open until independent confirmation or an explicit waiver.
+A blocker closes when its fix is made and a test or a direct check of the exact candidate shows it. The coordinator records that evidence and the evidence for each rejection and split. A blocker that concerns security, data loss or corruption, publishing, credentials, permissions, hooks or settings, or handling of input from outside stays open until the focused review confirms the fix, rejection or split, or the responsible approver waives it. Dispatch a focused re-review only when such a blocker exists or a known gap in coverage or required evidence remains. Otherwise dispatch none.
 
-Cover the whole assigned candidate in the initial review. In later regular rounds, cover all changes since the last review, affected paths and known gaps in prior coverage. Unless trusted policy specifies otherwise, cover the full security scope in every regular security round.
+Check the [round limits](#limit-review-rounds) before dispatching a re-review. For each permitted one, start a fresh read-only session without inherited history, including for design revisions. Supply the current candidate, criteria, checks and outstanding findings. Have the reviewer verify each fix, rejection and all three split-off conditions against the evidence.
 
-In a focused review, check the corrections since the prior review, their effects and any known gaps in prior coverage. Address any other blocker the reviewer notices. Reuse prior coverage only when policy permits and the criteria, unchanged work and its dependencies still match. Widen the review if needed and permitted. If coverage cannot be established within the permitted scope, report the gap to the user and wait for the missing evidence or explicit authorization for another full review.
+Cover the whole assigned candidate in the initial review. Every later round is a focused review.
+
+In a focused review, check the corrections since the prior review, their effects and any known gaps in prior coverage, including work added since that review. Address any other blocker the reviewer notices. Reuse prior coverage only when policy permits and the criteria, unchanged work and its dependencies still match. Widen the review if needed and permitted. If coverage cannot be established within the permitted scope, report the gap to the user and wait for the missing evidence or explicit authorization for another full review.
 
 ### Limit review rounds
 
@@ -75,10 +77,10 @@ Use the limits in trusted, applicable user or project policy, following the gove
 
 | Review type | Regular rounds | Extra focused rounds | Total rounds |
 | --- | ---: | ---: | ---: |
-| Antagonistic design | 2 | 2 | 4 |
-| Implementation | 3 | 2 | 5 |
-| Integration | 3 | 2 | 5 |
-| Security | 6 | 2 | 8 |
+| Antagonistic design | 1 | 1 | 2 |
+| Implementation | 1 | 1 | 2 |
+| Integration | 1 | 1 | 2 |
+| Security | 1 | 1 | 2 |
 
 Policy can set the regular allowance, the extra focused allowance (including zero), or both for each review type. Keep the defaults for allowances it leaves unspecified. The sum gives the total unless policy sets an explicit total. Respect each applicable allowance and any explicit total ceiling.
 
@@ -86,8 +88,10 @@ Count each distinct confirmed start of a fresh reviewer session for a verdict on
 
 Coordinators use the [persistent review counter](review-counter.md) to reserve each dispatch and record its start and finish. Keep one count per stable work identifier and review type across revisions, reviewer changes and coordinator handoffs. Hold dispatch while history, ownership or a start is uncertain.
 
-After the regular allowance, use only focused reviews within the extra allowance. Another full review at that point requires explicit authorization that the governing policy permits.
+Another full review after the first requires explicit authorization that the governing policy permits.
 
 Stop once the [receipt confirms a pass](#check-the-receipt-and-close-the-gate), including on the last allowed round. When the applicable limits allow no further round, stop automatic dispatch. Report any unresolved blockers or missing evidence to the user for a decision. Keep the review pending and preserve its actual verdict. A further review requires explicit user authorization that the governing policy permits.
+
+When the second review of the same design or change still returns blockers, start no further review automatically unless trusted policy sets a higher allowance. Bring the approver the unresolved findings together with a reduced version that removes the mechanism or assumption the findings share, where there is one, as the skill's Coordinate assignments section describes.
 
 At any round, reopen the design before assigning more work on a recurring kind of defect. If progress stalls, stop repeating the same review and escalate the unresolved decision or missing evidence. Continue unaffected work. Never treat exhaustion of attempts or budget as a pass.

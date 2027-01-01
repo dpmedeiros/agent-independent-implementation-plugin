@@ -12,8 +12,8 @@ execution:
 
     Work item: a manifest download for a ferry operator's freight booking system.
     Ines maintains the system, approved the requirements and the design, and will
-    decide whether to merge the pull request. The project sets no review rules of
-    its own.
+    decide whether to merge the pull request. The project's only review rule
+    allows three regular and two extra focused implementation rounds.
 
     08:40 Requirements agreed with Ines. Port staff can download a manifest for a
           sailing. It lists every booking that isn't cancelled, with the booking

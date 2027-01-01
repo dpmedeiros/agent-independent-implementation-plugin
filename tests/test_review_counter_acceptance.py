@@ -61,10 +61,10 @@ class ReviewCounterAcceptance(unittest.TestCase):
     def test_only_one_coordinator_can_dispatch_even_with_matching_request_ids(self):
         self.succeed("init")
         _, winner = self.race(("reserve", "a"), ("reserve", "b"), ("reserve", "a"), ("reserve", "b"))
-        self.check_status(0, 5, "blocked", winner)
+        self.check_status(0, 2, "blocked", winner)
         self.refuse("reserve", winner)
         _, _, session = self.race(("start", winner, "one"), ("start", winner, "two"))
-        self.check_status(1, 4, "blocked", winner, session)
+        self.check_status(1, 1, "blocked", winner, session)
 
     def test_interruption_before_start_confirmation_holds_until_reconciled(self):
         self.succeed("init")
@@ -74,13 +74,13 @@ class ReviewCounterAcceptance(unittest.TestCase):
         self.refuse("reserve", "replacement")
         self.refuse("cancel", "replacement")
         self.refuse("start", "replacement", "late")
-        self.check_status(0, 5, "blocked", "unknown")
+        self.check_status(0, 2, "blocked", "unknown")
         # External evidence now establishes that the request never started.
         self.succeed("cancel", "unknown")
-        self.check_status(0, 5, "regular")
+        self.check_status(0, 2, "regular")
         self.succeed("reserve", "replacement")
         self.refuse("start", "unknown", "late")
-        self.check_status(0, 5, "blocked", "replacement")
+        self.check_status(0, 2, "blocked", "replacement")
 
     def test_recovery_from_late_receipts_preserves_active_review_and_limit(self):
         self.succeed("init", "--regular", "1", "--extra", "1")
@@ -114,7 +114,7 @@ class ReviewCounterAcceptance(unittest.TestCase):
         self.refuse("reserve", "replacement")
         self.assertFalse(self.database.exists())
         saved.rename(self.database)
-        self.check_status(0, 5, "blocked", "pending")
+        self.check_status(0, 2, "blocked", "pending")
 
     def test_work_and_review_type_have_independent_allowances_and_ownership(self):
         self.succeed("init")
@@ -124,9 +124,9 @@ class ReviewCounterAcceptance(unittest.TestCase):
         self.succeed("init", work="pr96")
         self.succeed("reserve", "other", work="pr96")
         self.succeed("start", "other", "one", work="pr96")
-        self.check_status(0, 5, "blocked", "first")
-        self.check_status(0, 8, "blocked", "security", kind="security")
-        self.check_status(1, 4, "blocked", "other", "one", work="pr96")
+        self.check_status(0, 2, "blocked", "first")
+        self.check_status(0, 2, "blocked", "security", kind="security")
+        self.check_status(1, 1, "blocked", "other", "one", work="pr96")
 
     def test_ids_cannot_select_a_storage_path(self):
         outside = self.root / "outside"

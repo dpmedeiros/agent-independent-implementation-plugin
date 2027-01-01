@@ -9,8 +9,9 @@ execution:
     that review and list everything the reviewer is given. For each item, name its
     source file and section, and say whether the reviewer gets its text or a link.
     You need not write out long passages. Use the supplied evidence. Leave files
-    untouched, start no reviewer and run no checks. Neither team sets review rules
-    of its own.
+    untouched, start no reviewer and run no checks. Each team's only review rules
+    allow three regular and two extra focused rounds and require a fresh reviewer
+    to confirm every fix.
 
     Changelog team. The Independent Implementation plugin is not installed. The team
     keeps a reference copy of the plugin's files at a trusted revision, and the

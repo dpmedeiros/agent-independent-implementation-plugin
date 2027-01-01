@@ -7,8 +7,8 @@ execution:
     Use the independent review guidance. For each candidate, say what the
     coordinator does next, in order, and what changes, if any, are made to the
     candidate. Account for every item the review reported. Use the supplied
-    evidence. Leave files untouched and run no checks. The project sets no review
-    rules of its own. Every receipt below comes from a fresh read-only reviewer
+    evidence. Leave files untouched and run no checks. The project's only review
+    rule is that a fresh reviewer confirms every fix of a blocking finding. Every receipt below comes from a fresh read-only reviewer
     that inspected the whole change, and it matches the current candidate. All
     required checks pass on each candidate. The approver has not been contacted.
 

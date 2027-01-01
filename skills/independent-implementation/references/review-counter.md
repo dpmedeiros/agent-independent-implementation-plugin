@@ -43,7 +43,8 @@ python3 -I "$trusted_plugin_root/skills/independent-implementation/scripts/revie
 1. Use `reserve REQUEST` with a fresh unique request ID after qualifying the reviewer or runner. Only the coordinator
    that observed the successful reservation and its `grant` may send that request once. Bind the ID to the runner
    invocation, exact candidate and scope in the protected review record. Check for a newly recorded verdict before
-   sending. A `regular` grant allows an otherwise permitted full or early focused round. A `focused` grant permits
+   sending. A `regular` grant allows an otherwise permitted first round, full or early focused. Every later round
+   is focused whatever the grant, unless the user authorizes another full review. A `focused` grant permits
    only the focused scope. If the response is lost, a reservation fails or the scope is insufficient, hold dispatch
    and reconcile.
 2. Once trusted runner evidence confirms the review started, run `start REQUEST SESSION` using that session ID.

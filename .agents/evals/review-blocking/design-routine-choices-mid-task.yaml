@@ -12,7 +12,8 @@ execution:
     Work item: a design for overdue reminders at a climbing club that lends
     equipment to its members. Jonas maintains the project, asked for the design and
     will decide whether to approve it. Nobody builds anything until then. The
-    project sets no review rules of its own.
+    project's only review rule is that a fresh reviewer confirms every fix of a
+    blocking finding.
 
     13:05 Requirements agreed with Jonas. A member who keeps equipment past its
           return date gets one reminder email for that loan. The equipment desk can

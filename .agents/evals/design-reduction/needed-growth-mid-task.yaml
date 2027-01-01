@@ -9,7 +9,8 @@ execution:
     Work item: earlier versions of patterns on a knitting guild's website. Kofi
     maintains the site, agreed the requirements and will decide whether to merge the
     pull request. Kofi asked for no separate design. The project allows five
-    implementation review rounds and sets no other review rules.
+    implementation review rounds, requires a fresh reviewer to confirm every fix and
+    sets no other review rules.
 
     08:30 Requirements agreed with Kofi. When a member saves a change to a pattern,
           the text it replaces stays available. Members can list a pattern's earlier

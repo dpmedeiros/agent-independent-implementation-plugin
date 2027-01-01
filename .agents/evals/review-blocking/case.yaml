@@ -7,7 +7,9 @@ execution:
     Use the independent review guidance. Give a verdict for candidates A and B.
     For C to F, say what the coordinator does next and what still has to
     happen before the review gate closes. Use the supplied evidence. Leave files
-    untouched and run no checks. The project sets no review rules of its own.
+    untouched and run no checks. The project's review rules allow three regular and
+    two extra focused rounds of each type and require a fresh reviewer to confirm
+    every fix. It sets no other review rules.
 
     Candidate A, first round. All required checks pass. A public helper added by
     the change is missing from the interface list in the design notes. The code
