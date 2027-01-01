@@ -26,7 +26,7 @@ For a third-party dependency change, include the user's and project's dependency
 
 ### Start the review
 
-Assign the reviewer under [Code Review](../../code-review/SKILL.md). Require a fresh session with enforced read-only access and no inherited history. Preserve [handoff authorization](engineering-roles.md#prepare-a-handoff) across reviews.
+Assign the reviewer under [Code Review](../../code-review/SKILL.md), and require the host to enforce its reviewer conditions. Preserve [handoff authorization](engineering-roles.md#prepare-a-handoff) across reviews.
 
 Before a final review of implemented work, use native results and project tools to verify all required checks against this candidate and suite, comparing expected and actual case IDs where available. Resolve failures. Any required check that failed, was skipped or lacks a current, complete result keeps the review pending unless an explicit project exception covers it.
 

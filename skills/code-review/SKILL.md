@@ -11,7 +11,7 @@ As coordinator, check the [security review assignment criteria](../independent-i
 
 When the user or the project or delivery rules require a review, and for every separate security review, follow the [independent review procedure](../independent-implementation/references/review.md) before dispatch or reuse, even alongside another code review. Apply it to another workflow's assignment too. Keep a required review pending until its requirements are met.
 
-As coordinator, select a reviewer who neither wrote nor discussed the change, in a fresh session without write tools or inherited history. Prefer `independent-implementation:code-reviewer` when available. In Claude Code, start any other reviewer agent with `model: "opus"`, including for security reviews, unless the user or project names a model. In Codex, request `gpt-6.3-astra` at `high` effort for a reviewer unless the user or project names a model. Reuse an assigned reviewer only after verifying the same conditions. If no reviewer qualifies, label feedback non-independent.
+As coordinator, select a reviewer who neither wrote nor discussed the change, in a fresh session without inherited history. The reviewer holds no credentials and can change nothing outside its own scratch space. It may read outside sources. Prefer `independent-implementation:code-reviewer` when available. In Claude Code, start any other reviewer agent with `model: "opus"`, including for security reviews, unless the user or project names a model. In Codex, request `gpt-6.3-astra` at `high` effort for a reviewer unless the user or project names a model. Reuse an assigned reviewer only after verifying the same conditions. If no reviewer qualifies, label feedback non-independent.
 
 Before starting an independent reviewer, check the [review limit](../independent-implementation/references/review.md#limit-review-rounds), including for reviews nothing requires. Use the implementation type for ordinary code review.
 
@@ -29,4 +29,4 @@ Apply project standards. Read and apply [Code Style](../../guides/independent-im
 
 Check the change against its requirements. Report concrete defects with locations and consequences. Separate optional improvements. Follow the requested format or use Engineering Writing's code review layout when available.
 
-Keep the review read-only. For authorized fixes, the coordinator follows [Resolve findings and re-review](../independent-implementation/references/review.md#resolve-findings-and-re-review).
+For authorized fixes, the coordinator follows [Resolve findings and re-review](../independent-implementation/references/review.md#resolve-findings-and-re-review).

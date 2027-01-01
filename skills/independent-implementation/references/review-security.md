@@ -4,7 +4,7 @@
 
 Assign a separate security review when the user or project requires one, or when a proposal or candidate materially changes protections, trust boundaries or exposure to untrusted input. Examples include changes to access checks, handling of secrets or sensitive data, third-party privileges, and paths that reach protected operations. A harmless edit with no security effect follows the ordinary checks unless a rule or request calls for security review. Assess security review even when an ordinary review already passed.
 
-Use the [shared review procedure](review.md) to qualify a fresh, isolated, read-only reviewer. Include the exact proposal or candidate and base, the security requirements, affected actors and privileges, and evidence of where protections apply. Include relevant callers, configuration and checks for the affected paths. Limit the handoff to authorized evidence and destinations.
+Use the [shared review procedure](review.md) to qualify a fresh, isolated reviewer. Include the exact proposal or candidate and base, the security requirements, affected actors and privileges, and evidence of where protections apply. Include relevant callers, configuration and checks for the affected paths. Limit the handoff to authorized evidence and destinations.
 
 ## Assess the change
 
