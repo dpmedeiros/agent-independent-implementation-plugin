@@ -27,7 +27,7 @@ complete." Everything is built before that walkthrough, Release 5's `merge` mode
 | Follow-ups, 0.16.1 | Built and committed (`ed1323d`). The changed test files pass. **The full suite and both reviews haven't run** |
 | Eval repairs | One prompt sentence, five completed `loop-refusal` cases, decision O94's limit for E2, and their tests. Committed. **One known failure:** `FIXES_ON_REQUEST` in `tests/test_loop_review_units.py` (about line 1541) pins the old lesson paragraph, so a test writer must add the new sentence there. **Not reviewed** |
 | Release 5 | **Passed** its design review in round 5, at `c90236d`; the maintainer allowed that fifth round. Don't edit it before its build |
-| Release 6 | **On hold: design not passed.** Round 4 found three medium blockers. The designer corrected them at `caafebf`, which no reviewer has read. The maintainer declined a fifth round (O100), so don't review or build it until they say so |
+| Release 6 | **Approved by the maintainer** on 2027-01-01, at `caafebf` (O102). Round 4 found three medium blockers; the designer corrected them, and no reviewer has read those corrections, so the build's reviewers check them. Don't edit it before its build |
 | Release 7 | **Passed** its design review in round 4, at `c20a946`. Don't edit it before its build; see [notes for the builds](#notes-for-the-builds) |
 | Release 8 | Never reviewed. Its first review comes once 5 to 7 pass |
 
@@ -137,6 +137,7 @@ None are open. The maintainer answered these on 2026-12-31, in the third session
 | O99 (R7-Q5) | A parked fix where `claude` can't run | `improve dismiss` stays the only way out |
 | O100 | A fifth design review for Release 6, limited to the corrections after round 4 | "No, stop there" (2027-01-01). Release 6 waits for the maintainer; Release 5 is still built. They were told that 7 and 8 come after 6 in the plan |
 | O101 (Q8-5) | Which older Claude Code versions must keep working with Release 8's `modules` and `types` | Only current versions (2027-01-01). No V3 test on an old version; the plugin's documentation states the minimum version |
+| O102 | Release 6's design, after O100 | "i approve the release 6 design" (2027-01-01). It replaces O100's hold: 6 is built after 5, then 7 and 8 |
 
 `R7-Q4` in the Release 7 draft opens only if its check V7-2 shows that each discussion adds a folder to
 `~/.claude.json`.
@@ -160,6 +161,12 @@ Optional notes from passing reviews. They go in the build's brief, so the passed
    doesn't allow `pull-request-open`, and after a squash merge the pushed commit isn't on top of `origin/<default>`.
 5. "Verify first", the O95 row: try `gh` 2.17.0 or later. 2.4.0 can't pass ship's login check.
 
+**Release 6** (approved without a fifth review): the implementation and security reviewers also check the corrections
+made after round 4, which are the diff of `caafebf`, against the three findings they answer: the next step shown until
+ship cleans up (N5 step 6), `folder-not-updated` only while a fast-forward can help (N5 step 4, N6), and exit 1 only
+when an act that was tried failed (N5). Known gap, listed under its Risks: when `--auto` ends a delivery that ship left
+pending after its cleanup, the line stays only in the last run's text and in `improve show`.
+
 **Release 7** (round 4):
 1. L8's comparison with the start runs inside L2's state-lock hold on every attempt, retries included. Test it: the
    lock's holder changes the head, then `y` gives the "changed" line, exit 1, nothing saved.
@@ -182,9 +189,8 @@ and refuse a relative result.
 1. **Pull request for 0.16.1**, with the follow-ups and the eval repairs together: fix the known failure, run the full suite, then
    implementation and security reviews, then the authorized reruns. Add 4.6's results to the roadmap, delete
    `handoff-files/`, and merge into `improvement-loop`. If a rerun fails, 4.6's reviews reopen.
-2. **Design reviews**: 5 and 7 have passed. 6 is on hold (O100), and with it 7's build and all of 8's work, which
-   follow 6 in the plan.
-3. **Build** 0.16.2, then Release 5 parts A to D. After the maintainer releases 6: 6, 7 and 8, then Release 5 Part E. Each release: failing tests by a test
+2. **Design reviews**: 5 and 7 have passed, and the maintainer approved 6 (O102). Release 8's first review is next.
+3. **Build** 0.16.2, then Release 5 parts A to D. Then 6, 7 and 8, then Release 5 Part E. Each release: failing tests by a test
    writer, checked by the coordinator; a separate implementer; both reviews; the full suite; its paid evals; the roadmap
    and the `loop-next-release` case updated in the same pull request.
 4. **Close out**: move the local list into the roadmap, delete this file, compare the designs with what was built, run
