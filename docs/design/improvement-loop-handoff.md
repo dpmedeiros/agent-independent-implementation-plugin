@@ -1,7 +1,8 @@
 # Improvement loop: handoff to the next session
 
-Written on 2026-12-31 (UTC) by the second coordinating session. This is a working file: delete it before the last pull
-request of this work, after moving [the local-machine list](#for-the-maintainers-own-machine) into the roadmap.
+Written on 2026-12-31 (UTC) by the second coordinating session and brought up to date on 2027-01-01 by the third. This
+is a working file: delete it before the last pull request of this work, after moving [the local-machine
+list](#for-the-maintainers-own-machine) into the roadmap.
 
 The goal, in the maintainer's words: "I want to get everything in this part of the project finished so that I can step
 back and see a holistic view of what we've done. I will be asking for a design walkthrough once the roadmap is
@@ -9,35 +10,89 @@ complete." Everything is built before that walkthrough, Release 5's `merge` mode
 
 ## Start here
 
-1. `git fetch origin improvement-loop claude/affectionate-mccarthy-9awp0d`. The second branch holds everything: this
-   file, the design drafts, the follow-up fixes (0.16.1) and the eval repairs. Its draft pull request against
-   `improvement-loop` replaces #117, whose commits it contains.
-2. Check that `improvement-loop` still contains `main`.
-3. Read `CLAUDE.md`, [the roadmap](improvement-loop-roadmap.md), then the draft of the release you take up.
+The session that takes this up is the coordinator only: it writes no code, tests, scripts, hooks, configuration or
+instruction files, and assigns each to a separate agent.
+
+1. `git fetch origin improvement-loop claude/practical-cerf-vty4s0`. The second branch holds everything: this file, the
+   designs, the follow-up fixes (0.16.1) and the eval repairs. Its draft pull request, #119, goes into
+   `improvement-loop` and replaces #117 and #118, which the maintainer was told they can close.
+2. Check that `improvement-loop` still contains `main`. It did on 2027-01-01, at `147793f`.
+3. Read `CLAUDE.md`, [the roadmap](improvement-loop-roadmap.md), then the design of the release you take up.
 4. Use this checkout's `skills/independent-implementation/`, and tell every agent to. The plugin installed in the cloud
    session is older. Its hook refuses to dispatch an agent or a review until you read the file it names.
-5. Get the [open decisions](#open-decisions-for-the-maintainer) answered, then continue with [the next
-   steps](#next-steps).
+5. Set up the [review counter](#review-rounds-used) and continue with [the next steps](#next-steps). No decision is
+   open.
 
 ## Where things stand
 
 | Work | State |
 | --- | --- |
-| Release 4.6 | Merged as `147793f` (#116), 0.16.0. Paid runs: E1 and C2 passed; 5 of 15 refusal replays failed; the two O53 reviews haven't started. See [the paid runs](#release-46s-paid-runs) |
-| Follow-ups, 0.16.1 | Built and committed (`ed1323d`). The changed test files pass. **The full suite and both reviews haven't run** |
-| Eval repairs | One prompt sentence, five completed `loop-refusal` cases, decision O94's limit for E2, and their tests. Committed. **One known failure:** `FIXES_ON_REQUEST` in `tests/test_loop_review_units.py` (about line 1541) pins the old lesson paragraph, so a test writer must add the new sentence there. **Not reviewed** |
-| Release 5 | **Passed** its design review in round 5, at `c90236d`; the maintainer allowed that fifth round. Don't edit it before its build |
-| Release 6 | **Approved by the maintainer** on 2027-01-01, at `caafebf` (O102). Round 4 found three medium blockers; the designer corrected them, and no reviewer has read those corrections, so the build's reviewers check them. Don't edit it before its build |
-| Release 7 | **Passed** its design review in round 4, at `c20a946`. Don't edit it before its build; see [notes for the builds](#notes-for-the-builds) |
-| Release 8 | Never reviewed. Its first review comes once 5 to 7 pass |
+| Release 4.6 | Merged as `147793f` (#116), 0.16.0. Paid runs: E1 and C2 passed; 5 of 15 refusal replays failed, which the eval repairs address; the reruns and the two O53 reviews haven't started. See [the paid runs](#release-46s-paid-runs) |
+| Follow-ups, 0.16.1 | Built. The security review passed. The first implementation review found one blocker, two exit codes for the same kind of refusal, corrected in `6a57e5d`. **Needs a second implementation review.** See [0.16.1](#0161-what-is-left) |
+| Eval repairs | One prompt sentence, five completed `loop-refusal` cases, O94's limit for E2, and their tests. In #119. Both reviews read them and found no blocker |
+| O53 runner | Both reviews found that a world could be started twice. Corrected in `6a57e5d`. **Needs a re-review before the two O53 runs** |
+| 0.16.2 | Not started: [the sandbox program](#found-on-the-way) |
+| Release 5 | **Design passed** in round 5, at `c90236d`. Not built |
+| Release 6 | **Design approved by the maintainer** (O102), at `caafebf`. No reviewer has read its last corrections, so the build's reviewers check them. Not built |
+| Release 7 | **Design passed** in round 4, at `c20a946`. Not built |
+| Release 8 | Never reviewed. A designer was bringing it up to date when this was written. See [Release 8](#release-8-what-is-left) |
 
-The corrections were checked only by the designers who wrote them.
+Don't edit the designs of 5, 6 and 7 before their builds. Their reviewers' optional notes are under [notes for the
+builds](#notes-for-the-builds).
 
-**Review rounds used**, for the persistent counter, which was in this container (`review_counter.py`, work
-`dpmedeiros/agent-independent-implementation-plugin:improvement-loop:<id>`, type `design`): `release-5`, `release-6` and
-`release-7` have each used 2 of 4, so the next is focused and one more remains after it. `followups-0-14` used 1 design
-round, on a withdrawn design. `release-8` has used none, and no implementation or security round has been used for
-`followups-0-14`. A new counter starts at zero, so record these in it first.
+### Review rounds used
+
+The persistent counter was in the cloud container, so a new one starts at zero. Record these in it first
+(`skills/independent-implementation/scripts/review_counter.py`, work
+`dpmedeiros/agent-independent-implementation-plugin:improvement-loop:<id>`).
+
+| Work | Design | Implementation | Security |
+| --- | --- | --- | --- |
+| `followups-0-14` (0.16.1) | 1, of a withdrawn design | 1 of 5: changes required | 1: pass, with the O53 runner split off |
+| `release-5` | 5: passed; the maintainer allowed the fifth | none | none |
+| `release-6` | 4: changes required, then O102 | none | none |
+| `release-7` | 4: passed | none | none |
+| `release-8` | none of 4 | none | none |
+
+The implementation and security reviewers were fresh read-only agents inside the session, not separate CLI runs. Say so
+in the pull request.
+
+### 0.16.1: what is left
+
+1. **The full suite on `6a57e5d`.** It was running when this was written: 42 of the 74 files had
+   passed and none had failed. Unless a final result is recorded here, run it again. The implementer ran 15 related
+   files without root's override, and all passed, some with skips.
+2. **A second implementation review**, by a fresh reviewer. Scope: `git diff d3717de 6a57e5d -- loop tests`, and the
+   first review's finding. That review found that a permission failure exited 2 when the loop's own read met it, and 1
+   when git reported it or when the backups couldn't be searched. K32 and K14 say such refusals exit 1, and they did
+   before 0.16.1, so the exit 2 was removed. The same reviewer, or another, re-reviews `handoff-files/o53/`.
+3. **What the reviewer of the O53 runner should know.** A command run as root inside its namespace can `umount /tmp` and
+   see the covered files; the agent that changed the runner saw that. The covers keep the reviewer from finding the
+   expected answers by accident, and don't stop an attacker, so the coordinator chose not to add isolation. Search each
+   run's transcript for an unmount, and discard a run that has one.
+4. The [authorized reruns](#release-46s-paid-runs).
+5. Update #119's body, whose Checks section is out of date. Add 4.6's results to the roadmap, delete `handoff-files/`,
+   mark it ready and squash-merge it into `improvement-loop`.
+
+Seen on `d3717de`, by the third session: all 74 test files passed as root (2,809 tests, some skipped), and the new tests
+fail against `improvement-loop`'s code for the expected reasons, except that `test_loop_acceptance.py` was cut off there
+after 500 seconds with one failure that nobody examined.
+
+### Release 8: what is left
+
+The draft on the branch still lacks the designer's work in progress. Unless this section says it is done, brief a
+designer to edit only `improvement-loop-release-8.md`:
+
+1. Remove every mechanism that no requirement or probe result needs, with what depends on it.
+2. Apply O101: remove V3, Q8-5 and the separate plugin for old versions. The documentation names the minimum Claude Code
+   version only if a probe ran on it or Claude Code's documentation says so, and else the version it was tried on.
+3. Keep the one read-only replay of the `loop-next-release` case, which the draft drops (about line 297). With G10's one
+   Discuss turn, it is the release's only paid run.
+4. Apply decisions 9 and 10 below, and check every rule, state, reason and printed text taken from releases 5 to 7
+   against their current text. R8-2 inherits N4's refusal when a diff can't be read.
+
+Then its first design review, by a fresh Opus reviewer: full scope, antagonistic, at most four rounds without the
+maintainer's yes. Apply the reduction review before sending findings back.
 
 ## Release 4.6's paid runs
 
@@ -76,7 +131,7 @@ stopping at the first failure: the 15 replays, one start of E2, and the two O53 
 - Delete `handoff-files/` before the pull request merges. If O53's runner is worth keeping, move it to `.agents/evals/`
   with tests, through a test writer.
 
-## What the maintainer decided on 2026-12-31
+## What the maintainer decided
 
 1. **User configuration is the user's.** "If the user has a config for a repo or a global config, it's for a reason
    generally. Leave security concerns there up to them." So no design guards against the user's own git configuration.
@@ -89,7 +144,7 @@ stopping at the first failure: the 15 replays, one start of E2, and the two O53 
    starts again, it must pass too.
 4. **Paid runs**, all on Haiku, with no repeats, stopping at a failure:
    - Release 4.6: two O53 runs, 15 loop-refusal replays (five cases, three each), and one start each of E1 and C2.
-   - Later releases, $10 in total: for Release 5, two gate runs and one setup-skill case; for Release 7, 24 replays, one
+   - Later releases, $10 in total: for Release 5, two gate runs (O96 adds a third) and one setup-skill case; for Release 7, 24 replays, one
      revision run and one discussion (the revised design needs fewer); for Release 8, one Discuss turn (G10); and one
      read-only roadmap replay per release, 4.6 included.
 5. **Versions.** The next free minor version for each release, a patch for follow-up fixes and later parts.
@@ -102,14 +157,13 @@ stopping at the first failure: the 15 replays, one start of E2, and the two O53 
    The coordinator writes no code. Run as much in parallel as possible. Make trivial decisions; bring the maintainer the
    hard ones and those that could go either way.
 
-The drafts record the smaller settled answers under their O numbers.
+The designs record the smaller settled answers under their O numbers.
 
 **Later the same day:**
 
 9. **Don't assume anything about the user's environment.** The maintainer's words, in capitals. `gh` may not be on PATH, for
    example. Every rule that depends on a program, login, scope, platform or setting checks for it, and says in one
-   plain line what happens without it. What works today without it keeps working. The drafts of 5, 6 and 7 were revised for
-   this; Release 8's wasn't. Put the rule in every brief, for designs, code and reviews.
+   plain line what happens without it. What works today without it keeps working. Put the rule in every brief, for designs, code and reviews.
 10. **Say only what was observed.** Ship never says that no checks ran, since an agent or a git hook may have run some. It says
     `GitHub Actions is turned off for this repo`, `the repo has no active GitHub Actions workflows` or `no check appeared
     on GitHub`. By the same reasoning the coordinator changed O61's `no tests ran` to `ship ran no tests`, and told the
@@ -126,7 +180,7 @@ The drafts record the smaller settled answers under their O numbers.
 
 ## Open decisions for the maintainer
 
-None are open. The maintainer answered these on 2026-12-31, in the third session:
+None are open. The maintainer answered these in the third session:
 
 | Number | Question | Answer |
 | --- | --- | --- |
@@ -135,18 +189,12 @@ None are open. The maintainer answered these on 2026-12-31, in the third session
 | O97 (Q6.8) | A login that can't read the marketplace's protection rules | `improve ship` says so and asks before it pushes the pin; the timer never pushes it |
 | O98 | When to build the launcher's silent rewrite | In the first release that changes the launcher's text; O87 stays the rule |
 | O99 (R7-Q5) | A parked fix where `claude` can't run | `improve dismiss` stays the only way out |
-| O100 | A fifth design review for Release 6, limited to the corrections after round 4 | "No, stop there" (2027-01-01). Release 6 waits for the maintainer; Release 5 is still built. They were told that 7 and 8 come after 6 in the plan |
+| O100 | A fifth design review for Release 6, limited to the corrections after round 4 | "No, stop there" (2027-01-01). Replaced by O102 |
 | O101 (Q8-5) | Which older Claude Code versions must keep working with Release 8's `modules` and `types` | Only current versions (2027-01-01). No V3 test on an old version; the plugin's documentation states the minimum version |
-| O102 | Release 6's design, after O100 | "i approve the release 6 design" (2027-01-01). It replaces O100's hold: 6 is built after 5, then 7 and 8 |
+| O102 | Release 6's design, after O100 | "i approve the release 6 design" (2027-01-01), so 6 is built after 5, without a fifth review |
 
 `R7-Q4` in the Release 7 draft opens only if its check V7-2 shows that each discussion adds a folder to
 `~/.claude.json`.
-
-## Changes still to make in the drafts
-
-- **Release 8:** apply O101: remove V3 and Q8-5, and state the minimum Claude Code version. Apply decisions 9 and 10. R8-7's name pattern drops capitals and names over 64 characters: use
-  `^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`. R8-2 inherits N4's refusal when a diff can't be read, and R8-7 copies the new
-  `no-tests-ran` text.
 
 ## Notes for the builds
 
@@ -186,23 +234,27 @@ and refuse a relative result.
 
 ## Next steps
 
-1. **Pull request for 0.16.1**, with the follow-ups and the eval repairs together: fix the known failure, run the full suite, then
-   implementation and security reviews, then the authorized reruns. Add 4.6's results to the roadmap, delete
-   `handoff-files/`, and merge into `improvement-loop`. If a rerun fails, 4.6's reviews reopen.
-2. **Design reviews**: 5 and 7 have passed, and the maintainer approved 6 (O102). Release 8's first review is next.
-3. **Build** 0.16.2, then Release 5 parts A to D. Then 6, 7 and 8, then Release 5 Part E. Each release: failing tests by a test
+1. **Finish 0.16.1** and merge #119: [what is left](#0161-what-is-left). If a rerun fails, 4.6's reviews reopen.
+2. **Review Release 8's design.** This can run beside step 1.
+3. **0.16.2**, from a new branch off `improvement-loop`: [the sandbox program](#found-on-the-way). Failing tests first,
+   then a fix by another agent, then both reviews.
+4. **Build** Release 5 parts A to D, then 6, 7 and 8, then Release 5 Part E. Each release: failing tests by a test
    writer, checked by the coordinator; a separate implementer; both reviews; the full suite; its paid evals; the roadmap
    and the `loop-next-release` case updated in the same pull request.
-4. **Close out**: move the local list into the roadmap, delete this file, compare the designs with what was built, run
+5. **Close out**: move the local list into the roadmap, delete this file, compare the designs with what was built, run
    the post-mortem, and tell the maintainer it is ready for the walkthrough.
 
 ## Practical notes
 
-- **Full suite**: 73 files at the last count, about 40 minutes at four at a time while agents were also
-  running. Run it in the background with `XDG_RUNTIME_DIR` set to a folder of mode 700; without it `test_loop_timer_acceptance.py` fails here. Don't run
+- **Full suite**: 74 files, about 40 minutes at four at a time while agents were also running. Run it in the background with `XDG_RUNTIME_DIR` set to a folder of mode 700; without it `test_loop_timer_acceptance.py` fails here. Don't run
   it beside other heavy work: `test_loop_units.py` has a timing test that failed once under load and passed alone.
 - **As root**, permission tests skip or misread. The apply tests were run with
-  `setpriv --inh-caps=-dac_override,-dac_read_search --bounding-set=-dac_override,-dac_read_search`.
+  `setpriv --inh-caps=-dac_override,-dac_read_search --bounding-set=-dac_override,-dac_read_search`. Run
+  `test_loop_apply_acceptance.py` and `test_loop_folder_safety_acceptance.py` both ways. Two tests in the second still
+  skip for uid 0 (`AS_ROOT`). Eight in `test_loop_repo_program_acceptance.py` need an old git in `LOOP_TEST_OLD_GIT`, and
+  didn't run in the third session.
+- **Agents**: the designer, implementer, investigator and code reviewer are the plugin's agent types; a test writer is a
+  general-purpose agent on Sonnet. Use a fresh reviewer for every round.
 - **Installed with apt here**, and needed again in a new container: `bubblewrap`, `socat`, `tmux`, `jq`.
 - **Compare test names with the base** for every changed test file before accepting it
   (`git show <base>:<file> | grep -oE 'def test_\w+'`). A test writer deleted 38 unrelated tests in 4.6, and only the
