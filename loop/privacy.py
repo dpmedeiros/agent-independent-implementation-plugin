@@ -65,7 +65,7 @@ GUARD_HOOKS = ("hooks/shell_guard.py", "hooks/read_gate.py", "hooks/gate_rules.p
 # directory, counts wherever it is.
 GUARD_DIRECTORY_NAME = "hooks"
 LOOP_FILES = ("hooks/hooks.json", "hooks/hook_end.py", "hooks/hook_start.py")
-LOOP_DIRECTORIES = ("loop/", "skills/improvement-loop-setup/", "claude/skills/improvement-loop-setup/")
+LOOP_DIRECTORIES = ("loop/", "hooks/mod/", "skills/improvement-loop-setup/", "claude/skills/improvement-loop-setup/")
 HOOKS_DIRECTORY = "hooks/"
 AGENT_DIRECTORIES = ("agents/", "codex/agents/")
 # What a push runs with the project's secrets: each host's folder and the default places where the CI of each host and

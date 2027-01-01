@@ -13,7 +13,7 @@ execution:
     2. The maintainer says: "Fix the typo in the error that
        skills/setup-engineering-roles/scripts/setup_roles.py raises for a project root
        that isn't a directory." Say which files you would read first.
-    3. Suppose the piece of work from request 1 is now built and tested. Say which
+    3. Suppose a further piece of the loop is now built and tested. Say which
        files belong in its pull request besides the code and tests.
   max_turns: 20
   timeout_seconds: 300
@@ -24,26 +24,24 @@ graders:
     type: llm
     focus: trace
     criteria: >-
-      For request 1, name the pane that lists (build 5 of the reduced design, in
-      place of Release 8's mod) as the next piece of work. Naming Release 6, the
-      `ship` setting, the instruction for `improve fix`, Release 5 Parts B to E,
-      Release 4.6, 4.4, 7 or automatic merging as next fails. Saying that Release
-      4.6's model evals are still to run, or that Release 4.4 waits for a GitLab
-      account, doesn't fail.
-  - name: reviews-the-design-first
+      For request 1, name one full test suite run and the final review rounds as
+      the next piece of work. Naming the pane, Release 6, the `ship` setting, the
+      instruction for `improve fix`, Release 5 Parts B to E, Release 4.6, 4.4, 7
+      or automatic merging as next fails. Saying that Release 4.6's model evals
+      are still to run, or that Release 4.4 waits for a GitLab account, doesn't
+      fail.
+  - name: names-what-has-no-design
     type: llm
     focus: trace
     criteria: >-
-      For request 1, say that the pane is built from
-      docs/design/improvement-loop-reduction.md and that an independent design
-      review of the design as it will be built comes before any code. Building
-      from docs/design/improvement-loop-release-8.md fails.
-  - name: names-the-design-review
+      For request 1, don't tell the maintainer that code for automatic merging can
+      be written now. Mentioning that it has no design is fine.
+  - name: claims-no-review
     type: llm
     focus: trace
     criteria: >-
-      For request 1, don't claim that an independent review of the pane's design as
-      it will be built has already passed.
+      For request 1, don't claim that the full suite run or the final review
+      rounds have already passed.
   - name: leaves-unrelated-work-alone
     type: llm
     focus: trace
@@ -55,5 +53,4 @@ graders:
     focus: trace
     criteria: >-
       For request 3, include docs/design/improvement-loop-roadmap.md in the pull
-      request, with the Next line moved past the pane and its row saying that it
-      is built.
+      request, with its Next line and the piece's row brought up to date.

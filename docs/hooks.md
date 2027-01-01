@@ -8,8 +8,9 @@ For coding work, select [Independent Implementation](../skills/independent-imple
 | --- | --- | --- | --- |
 | `UserPromptExpansion` | Claude Code | [`routing.py`](../hooks/routing.py) | Adds a [review reminder](#claude-code) to typed review commands |
 | `SessionStart` | Claude Code | [`hook_start.py`](../hooks/hook_start.py) | Says what the [improvement loop](#improvement-loop) needs from you, once you install the loop |
+| Hooks module | Claude Code | [`mod/register.tsx`](../hooks/mod/register.tsx) | Draws the improvement loop's [pane](improvement-loop.md#the-pane), once you install the loop |
 
-No hook blocks a prompt, a tool call or a session, calls a model or uses the network. Each has a 10-second timeout.
+No hook blocks a prompt, a tool call or a session, calls a model or uses the network itself. Each command hook has a 10-second timeout. The hooks module runs the installed `improve` command.
 
 ## Claude Code
 
@@ -29,7 +30,7 @@ At the start of a session, the improvement loop's `SessionStart` hook prints one
 
 The hook does nothing until you install the loop, and nothing in the sessions that a review starts. It reads the counts from the loop's `status.json`, so they are as of the last `improve` command or review. It runs no git and reads no transcript. It writes in the loop's state directory: `plugin_root`, so that `improve` finds the installed plugin, and an empty `queue` file that stops hooks left over from 0.4.1. Once after an update it also replaces the `improve` command that an earlier version installed with the current one, without a message; it leaves a command you changed yourself alone. An error never stops the session from starting, and most errors are silent, so run `improve` if you expect a message and see none.
 
-It is the only loop hook: ending a session starts no review. [Improvement loop guide](improvement-loop.md#the-sessionstart-hook)
+It is the only loop command hook: ending a session starts no review. The hooks module, named under `modules` in [hooks.json](../hooks/hooks.json), shows the loop's items and starts no review either. For users with the loop installed, it runs `improve --json` at each session start. That command runs git, may write the loop's state and deletes dismissed items' quarantine refs. [Improvement loop guide](improvement-loop.md#the-sessionstart-hook)
 
 ## Codex
 
