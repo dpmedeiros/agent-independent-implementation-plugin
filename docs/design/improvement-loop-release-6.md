@@ -1,9 +1,9 @@
 # Improvement loop: Release 6, plugin upgrades and marketplace changes
 
 **Status.** Proposed on 2027-01-01 from [the reduced design](improvement-loop-reduction.md) and `loop/` at `c187f18`
-(0.18.0), and corrected after its one review, which asked for changes; nobody has reviewed the corrections. Not built.
+(0.18.0), and corrected after its one review, which asked for changes; nobody has reviewed the corrections. Built in 0.20.0.
 It replaces the earlier Release 6 design, whose text is in git at `c187f18`. It doesn't change the `ship` setting and
-`improve fix <id> <instruction>` of 0.19.0. Three [decisions](#decisions-for-the-maintainer) are open.
+`improve fix <id> <instruction>` of 0.19.0. Three [decisions](#decided-by-the-maintainer) were accepted.
 
 ## Why
 
@@ -16,7 +16,7 @@ says nothing when the marketplace gains, loses or moves a plugin, and can't fetc
 | D10: "For plugins the user controls, a merged fix continues automatically to the marketplace update and the plugin upgrade. The mod says improvements are available and prompts the user to restart the session." | The marketplace update, at the next `improve ship` after the merge | [The upgrade](#1-the-upgrade), its line, and the data for the pane's row |
 | D12: "The installer can download plugin repos that aren't on the machine, into a directory the user names." | Nothing | [`--clone-to`](#4-cloning) |
 | D13: "The marketplace is optional. Handle marketplace changes after install (plugins added, removed, moved), and plugins or skills that belong to no marketplace." | The marketplace is optional already | [Lines in `improve repos` and `improve ship`](#3-marketplace-changes) |
-| P11: "compare its plugin list with the last one seen. Added: ask, remember a no, never add automatically. Removed: stop marketplace steps, ask whether to keep the repo, keep waiting fixes. Moved: pause its shipping until the user confirms." | Nothing is added automatically. A removed plugin gets no pin and keeps its fixes | The same lines, which replace the asking and the pause ([decision 1](#decisions-for-the-maintainer)) |
+| P11: "compare its plugin list with the last one seen. Added: ask, remember a no, never add automatically. Removed: stop marketplace steps, ask whether to keep the repo, keep waiting fixes. Moved: pause its shipping until the user confirms." | Nothing is added automatically. A removed plugin gets no pin and keeps its fixes | The same lines, which replace the asking and the pause ([decision 1](#decided-by-the-maintainer)) |
 | P10, a marketplace the user can push to | The pin | The upgrade |
 | P10, "one they can't (tell them)" | A refused push prints git's text and the commit, and a later ship ends the item once the owner's entry includes it | [A line](#2-a-merge-no-marketplace-entry-delivers) when no configured marketplace lists the plugin |
 | P10, "a GitHub repo Claude loads from a folder (offer to update that folder, never over uncommitted work)" | Nothing | The same line, with the command |
@@ -185,9 +185,9 @@ Later, the user adds a repo with the two commands `improve repos` prints. `impro
 
 | Not built | Why |
 | --- | --- |
-| Loop questions, a list of plugins seen or declined, a hold on a moved plugin | [Decision 1](#decisions-for-the-maintainer) |
-| Pins, settling and upgrades from the timer | The reduced loop's timer never pushes ([decision 2](#decisions-for-the-maintainer)) |
-| Reading the marketplace's branch rules before a pin | [Decision 3](#decisions-for-the-maintainer) |
+| Loop questions, a list of plugins seen or declined, a hold on a moved plugin | [Decision 1](#decided-by-the-maintainer) |
+| Pins, settling and upgrades from the timer | The reduced loop's timer never pushes ([decision 2](#decided-by-the-maintainer)) |
+| Reading the marketplace's branch rules before a pin | [Decision 3](#decided-by-the-maintainer) |
 | A pending delivery that later ships retry | The pin is retried, as today. A failed update gives the user the commands, and the next merge updates past it |
 | Only printing the two `claude plugin` commands, which is simpler | D10 says the fix continues automatically |
 | One update per fix, which needs no end step | When a run settles an older merge after a newer one, the second update would report that nothing changed |
@@ -279,7 +279,9 @@ user's git login under `claude plugin marketplace update`.
 - **Not covered:** a second install of the plugin at another scope; an entry without a github.com address; a marketplace
   whose branch isn't `main`, which ship refuses as today.
 
-## Decisions for the maintainer
+## Decided by the maintainer
+
+Accepted on 2027-01-01 ("Accept all three"): each recommendation below.
 
 1. **P11's questions and pause.** "Ask, remember a no" and "pause its shipping until the user confirms" need question
    items, a stored list and a hold in ship, which the reduced design removed. Section 3 shows the difference whenever

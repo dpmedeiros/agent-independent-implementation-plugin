@@ -150,7 +150,9 @@ def run_checks(state_dir, due: list[DueCheck]) -> list[tuple[DueCheck, dict]]:
             common.log_line(state_dir, f"could not check {change.branch} in {change.repo.key}\n"
                             f"{traceback.format_exc()}")
             continue
-        if check is not None:
+        if check is None:
+            common.log_line(state_dir, f"could not check {change.branch} in {change.repo.key}")
+        else:
             results.append((change, check._asdict()))
     return results
 
