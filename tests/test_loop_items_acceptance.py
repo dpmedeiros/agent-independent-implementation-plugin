@@ -170,6 +170,12 @@ class ItemsTestCase(ImproveTestCase):
         return fixtures.create_branch(self.sandbox, self.clone, branch, SKILL_CHANGE if files is None else files,
                                       **options)
 
+    def name_the_repo_the_loops(self):
+        """Publish manifests that name this plugin, and let the user's checkout and the agent's clone see them."""
+        fixtures.push_upstream_commit(self.sandbox, PLUGIN, fixtures.manifests("independent-implementation", "1.2.3"))
+        for checkout in (self.repo, self.clone):
+            fixtures.git(self.sandbox, checkout, "fetch", "-q", "origin")
+
     def add_other_plugin(self):
         """Configure a second plugin repo, with a clone to prepare its branches in."""
         repo = fixtures.create_plugin_repo(self.sandbox, OTHER_PLUGIN)
@@ -546,7 +552,8 @@ class MigrationTests(ItemsTestCase):
 
     def test_given_loop_files_beside_another_protected_file_when_checked_then_github_only_is_set(self):
         """R1-5: github_only covers every changed path, not only the first one that matches a rule."""
-        # Given
+        # Given the repo that holds the loop (N3 of Release 5).
+        self.name_the_repo_the_loops()
         self.prepared_branch(files={**AGENT_CHANGE, "loop/extra.py": "VALUE = 1\n"})
 
         # When / Then
@@ -554,7 +561,8 @@ class MigrationTests(ItemsTestCase):
         self.assertIs(self.item(1)["change"]["check"]["github_only"], True)
 
     def test_given_a_loop_file_renamed_away_when_checked_then_github_only_is_set(self):
-        # Given
+        # Given the repo that holds the loop (N3 of Release 5).
+        self.name_the_repo_the_loops()
         moved = "".join(f"STEP_{index} = {index}\n" for index in range(20))
         fixtures.push_upstream_commit(self.sandbox, PLUGIN, {"loop/steps.py": moved})
         for checkout in (self.repo, self.clone):
