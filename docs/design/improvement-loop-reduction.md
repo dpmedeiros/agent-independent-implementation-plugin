@@ -1,7 +1,7 @@
 # Improvement loop: the reduced design
 
-**Status.** Proposed on 2027-01-01 from `loop/` and the designs at `bf2dc59` (0.17.1). The maintainer chose its five
-cuts that day: "1 to 5 is fine. Stop part b". Nothing here is built. It replaces Parts B to E of
+**Status.** Approved by the maintainer on 2027-01-01 ("Approved"). Proposed that day from `loop/` and the designs at `bf2dc59` (0.17.1). The maintainer chose its five
+cuts that day: "1 to 5 is fine. Stop part b". Nothing here is built, and the first build's design review reads it as a whole. It replaces Parts B to E of
 [Release 5](improvement-loop-release-5.md), and the designs of [Release 7](improvement-loop-release-7.md) and
 [Release 8](improvement-loop-release-8.md). [Release 6](improvement-loop-release-6.md) keeps its requirements, and
 [its design has to be written again](#release-6). One independent review read the first draft and asked for changes
