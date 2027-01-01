@@ -3,6 +3,8 @@
 This file says what to build next. It is the current record of the order and status of the loop's releases. Older
 design files describe their status when they were written, so use this file where they differ.
 
+The whole-loop review's first round found no path that publishes without a person; 0.21.1 fixed the failed reads and other faults it found and removed the code it found unused.
+
 **Next: one full suite run and the final review rounds.** Automatic merging (row 9 of [Releases](#releases)) has no
 design. Version 0.21.0 built [the pane](improvement-loop-reduction.md#5-release-8-a-pane-that-lists), build 5 of [the
 order of the builds](improvement-loop-reduction.md#order-of-the-builds). `claude plugin validate` passed on it; it

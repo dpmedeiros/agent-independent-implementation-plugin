@@ -72,14 +72,10 @@ from loop.checks import (  # noqa: E402
     require_regular_manifests, run_inspection, run_step,
 )
 from loop.catalog import entry_repo  # noqa: E402
-from loop.checks import branch_status  # noqa: E402,F401  (only the tests call it, as improve.branch_status)
 from loop.shiplog import Dismissed  # noqa: E402
 
 
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json")
-MARKETPLACE_FILE = Path(".claude-plugin") / "marketplace.json"
-# The marketplace's branch is `main` whatever its plugins' default branches are (0.5.4's S-4).
-MARKETPLACE_BASE = "refs/remotes/origin/main"
 VERSION = re.compile(r"\d+(?:\.\d+)*")
 VERSION_FIELD = re.compile(r'("version"\s*:\s*")[^"\\]*(")')
 NO_TESTS_FOUND = 5
@@ -296,7 +292,7 @@ def marketplace_problem(config: dict) -> str | None:
         return f"git status failed in {path}: {problem_text(status)}"
     if status.stdout.strip():
         return f"the marketplace checkout {path} has uncommitted changes"
-    return unpushed_commits_problem(path) or marketplace_document_problem(path / MARKETPLACE_FILE)
+    return unpushed_commits_problem(path) or marketplace_document_problem(path / catalog.FILE)
 
 
 def off_main_problem(path: Path) -> str | None:
@@ -309,7 +305,7 @@ def unpushed_commits_problem(path: Path) -> str | None:
     fetched = common.git(path, "fetch", "--quiet", "--no-recurse-submodules", "origin")
     if fetched.returncode != 0:
         return f"git fetch origin failed in {path}: {problem_text(fetched)}"
-    ahead = common.git_output(path, "rev-list", "--count", f"{MARKETPLACE_BASE}..refs/heads/main")
+    ahead = common.git_output(path, "rev-list", "--count", f"{catalog.BASE}..refs/heads/main")
     if ahead != "0":
         return f"marketplace has unpushed commits in {path}"
     return None
@@ -870,7 +866,7 @@ def ship_to_marketplace(marketplace: Path, repo: Path, sha: str) -> tuple[str, l
     run_step(marketplace, "fetch", "--quiet", "--no-recurse-submodules", "origin",
              failure="marketplace git fetch failed")
     # Read once: the catalog and the pin's parent are of one commit, whatever moves the ref meanwhile.
-    base = object_id(marketplace, "rev-parse", "--verify", f"{MARKETPLACE_BASE}^{{commit}}",
+    base = object_id(marketplace, "rev-parse", "--verify", f"{catalog.BASE}^{{commit}}",
                      failure="could not read the marketplace's origin/main")
     return pin_entries(marketplace, base, repo, sha)
 
@@ -939,16 +935,16 @@ def catalog_at(checkout: Path, commit: str) -> tuple[str, tuple[dict, dict]]:
     The file is read from git's objects, so no link is followed and no filter runs. Raise ShipFailure unless it is a
     regular file in a directory, and UTF-8 text.
     """
-    folder_name, file_name = (os.fsencode(part) for part in MARKETPLACE_FILE.parts)
+    folder_name, file_name = (os.fsencode(part) for part in Path(catalog.FILE).parts)
     root = tree_entries(checkout, commit)
     folder = tree_entries(checkout, catalog_object(root, folder_name, (DIRECTORY_MODE,)))
     blob = catalog_object(folder, file_name, REGULAR_FILE_MODES)
 
-    data = read_git(checkout, "cat-file", "blob", blob, failure=f"could not read {MARKETPLACE_FILE}")
+    data = read_git(checkout, "cat-file", "blob", blob, failure=f"could not read {catalog.FILE}")
     try:
         return data.decode("utf-8"), (root, folder)
     except UnicodeDecodeError as error:
-        raise ShipFailure(f"{MARKETPLACE_FILE} on the marketplace's origin/main is not UTF-8: {error}") from error
+        raise ShipFailure(f"{catalog.FILE} on the marketplace's origin/main is not UTF-8: {error}") from error
 
 
 def tree_entries(checkout: Path, tree: str) -> dict[bytes, list[bytes]]:
@@ -963,7 +959,7 @@ def catalog_object(entries: dict[bytes, list[bytes]], name: bytes, modes: tuple[
     has another mode."""
     mode, _, found = entries.get(name, (b"", b"", b""))
     if mode.decode() not in modes:
-        raise ShipFailure(f"{MARKETPLACE_FILE} is not a regular file on the marketplace's origin/main")
+        raise ShipFailure(f"{catalog.FILE} is not a regular file on the marketplace's origin/main")
     return found.decode()
 
 
@@ -985,7 +981,7 @@ def publish_marketplace(checkout: Path, base: str, trees: tuple[dict, dict], tex
     """
     require_on_main(checkout)
     root, folder = trees
-    folder_name, file_name = (os.fsencode(part) for part in MARKETPLACE_FILE.parts)
+    folder_name, file_name = (os.fsencode(part) for part in Path(catalog.FILE).parts)
     blob = object_id(checkout, "hash-object", "-w", "--stdin", stdin=text.encode("utf-8"),
                      failure="marketplace commit failed")
     tree = tree_with(checkout, root, folder_name, tree_with(checkout, folder, file_name, blob))
@@ -1043,8 +1039,11 @@ def delete_quarantine_ref(repo: Path, branch: str, expected: str | None = None) 
     """Delete the branch's quarantine ref, only while it is at `expected` when one is given. Return a problem to report,
     or None."""
     quarantined = common.quarantine_ref(repo, branch)
-    if common.git_output(repo, "rev-parse", "--verify", "--quiet", quarantined) is None:
+    found = common.git(repo, "rev-parse", "--verify", "--quiet", quarantined)
+    if found.returncode == 1:  # No such ref. Any other failure says nothing about the ref.
         return None
+    if found.returncode != 0:
+        return f"could not read {quarantined}: {problem_text(found)}"
     old = [expected] if expected else []
     deleted = common.git(repo, "update-ref", "--no-deref", "-d", quarantined, *old)
     return None if deleted.returncode == 0 else f"could not delete {quarantined}: {problem_text(deleted)}"
@@ -1195,6 +1194,10 @@ def ship_ready(repo: Path, branch: str, marketplace: Path | None) -> Outcome:
         if existing:
             ShipTests.begin(None)
             shiplog.pull_request_opened(repo, branch, existing[0].url)
+            if existing[0].state == "MERGED" and marketplace is not None:
+                problem = marketplace_problem({"marketplace": str(marketplace)})
+                if problem:
+                    raise ShipFailure(problem)
             return settle(repo, branch, marketplace, existing[0])
 
     shiplog.stop_if_dismissed(repo, branch)
@@ -1276,14 +1279,14 @@ def refused_by_published(state: Path) -> bool:
     return problem is not None
 
 
-def report_default_branch(repo: Path, problem: str) -> None:
+def report_repo_problem(repo: Path, problem: str) -> None:
     print(loop_state.sanitize(f"{repo.name}: {problem}"), flush=True)
 
 
 def ship_all(config: dict) -> int:
     """With reviews locked out: settle every unsettled item and ship every ready fix, and check the marketplace first
     when an item may be pinned. Unsettled items go first, so an earlier merge is bumped before a newer one. A repo whose
-    default branch can't be told ships nothing and fails the run (H6)."""
+    default branch can't be told, or whose ready branches can't be read, fails the run (H6)."""
     state = common.state_dir()
     if refused_by_published(state):
         return 1
@@ -1291,13 +1294,20 @@ def ship_all(config: dict) -> int:
     problems = {repo: default_branch_problem(repo) for repo in common.configured_repos(config)}
     for repo, problem in problems.items():
         if problem:
-            report_default_branch(repo, problem)
+            report_repo_problem(repo, problem)
     repos = [repo for repo in loop_config.repos(loop_config.with_defaults(config)) if not problems.get(repo.path)]
     document = loop_state.read_document(state) or {"items": {}}
     unsettled = [(repo.path, item) for repo in repos for item in loop_state.all_items(document)
                  if item.get("repo") == repo.key and loop_state.unsettled(item)]
-    ready = [(repo.path, branch) for repo in repos
-             for branch in common.ready_branches(repo.path, loop_state.ready_names(document, repo.key))]
+    ready = []
+    for repo in repos:
+        try:
+            names = common.ready_branches(repo.path, loop_state.ready_names(document, repo.key))
+        except common.CheckoutUnreadable as problem:
+            problems[repo.path] = str(problem)
+            report_repo_problem(repo.path, str(problem))
+            continue
+        ready += [(repo.path, branch) for branch in names]
     if unsettled and signed_in_to_github():
         problem = marketplace_problem(config)
         if problem:
@@ -1342,7 +1352,7 @@ def ship_checks(repo: Path) -> int | None:
         return 1
     problem = default_branch_problem(repo)
     if problem:
-        report_default_branch(repo, problem)
+        report_repo_problem(repo, problem)
         return 1
     return None
 

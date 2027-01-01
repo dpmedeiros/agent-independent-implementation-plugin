@@ -836,7 +836,7 @@ class GitSettingsTests(AllowlistTestCase):
 
 
 class LayerTests(AllowlistTestCase):
-    """The older rules, alone in protected_reason, and both layers in merge_reason_over and evaluate."""
+    """The older rules, alone in protected_reason, and what evaluate reports."""
 
     # N3 of Release 5: the loop's own files are its own only in the repo whose base manifest names it.
     PLUGIN = {ROOT_MANIFEST: manifest(name="independent-implementation")}
@@ -877,7 +877,7 @@ class LayerTests(AllowlistTestCase):
     }
 
     def layer_reason(self, name, base, head):
-        """Commit the change and call one of the two functions that take the changed files."""
+        """Commit the change and call the function that takes the changed files."""
         self.change({**self.PLUGIN, **base}, {**self.PLUGIN, **head})
         checks = load("checks")
         changed = checks.changed_files(self.repo, "HEAD~1", "HEAD")
@@ -901,22 +901,6 @@ class LayerTests(AllowlistTestCase):
             result = self.layer_reason("protected_reason", {"src/app.py": PLAIN}, {"src/app.py": EDITED})
         self.assertEqual(result, "a JSON file in the change is nested too deeply to check")
 
-    def test_given_both_layers_when_a_change_is_checked_then_the_older_reason_comes_first(self):
-        for name, (base, head, expected, _own) in self.PROTECTED.items():
-            with self.subTest(case=name):
-                self.assertEqual(self.layer_reason("merge_reason_over", base, head), expected)
-
-    def test_given_both_layers_when_only_the_allowed_kinds_hold_a_change_back_then_their_reason_is_given(self):
-        for name, (base, head, expected) in self.OUTSIDE.items():
-            with self.subTest(case=name):
-                self.assertEqual(self.layer_reason("merge_reason_over", base, head), expected)
-                self.assertEqual(load("checks").merge_reason(self.repo, "HEAD"), expected)
-
-    def test_given_both_layers_when_a_change_is_of_an_allowed_kind_then_there_is_no_reason(self):
-        for name, (base, head) in self.ALLOWED.items():
-            with self.subTest(case=name):
-                self.assertIsNone(self.layer_reason("merge_reason_over", base, head))
-
     def test_given_an_allowed_file_an_older_rule_names_when_the_allowed_kinds_run_alone_then_they_pass(self):
         for name in ("deny line in an allowed file", "setup skill, an allowed file",
                      "registered agent, an allowed file"):
@@ -930,34 +914,28 @@ class LayerTests(AllowlistTestCase):
 
     def test_given_each_layer_when_a_change_is_evaluated_then_only_a_protected_one_says_why(self):
         cases = {
-            **{name: (base, head, "ready", reason, own)
-               for name, (base, head, reason, own) in self.PROTECTED.items()},
-            **{name: (base, head, "ready", None, False) for name, (base, head, _reason) in self.OUTSIDE.items()},
-            **{name: (base, head, "ready", None, False) for name, (base, head) in self.ALLOWED.items()},
+            **{name: (base, head, "ready", reason)
+               for name, (base, head, reason, _own) in self.PROTECTED.items()},
+            **{name: (base, head, "ready", None) for name, (base, head, _reason) in self.OUTSIDE.items()},
+            **{name: (base, head, "ready", None) for name, (base, head) in self.ALLOWED.items()},
             "both layers": ({}, {"README.md": PLAIN, "loop/worker.py": PLAIN}, "ready",
-                            "changes the improvement loop's own file loop/worker.py", True),
+                            "changes the improvement loop's own file loop/worker.py"),
             "loop file behind another protected file": (
                 {}, {"agents/a.md": PLAIN, "loop/worker.py": PLAIN}, "ready",
-                "changes an agent definition agents/a.md", True),
-            "nothing changed": ({}, {}, "ready", None, False),
+                "changes an agent definition agents/a.md"),
+            "nothing changed": ({}, {}, "ready", None),
         }
-        for name, (base, head, status, detail, github_only) in cases.items():
+        for name, (base, head, status, detail) in cases.items():
             with self.subTest(case=name):
                 self.assertEqual(self.evaluate(base, head)._asdict(), {
-                    "sha": "HEAD", "status": status, "detail": detail, "github_only": github_only, "rules": 6})
+                    "sha": "HEAD", "status": status, "detail": detail, "rules": 6})
 
     def test_given_a_change_that_is_blocked_when_evaluated_then_the_check_still_names_its_rules(self):
         cases = {"ci-config": {".github/workflows/ci.yml": PLAIN}, "privacy": {"docs/x.md": b"password: sample\n"}}
         for status, head in cases.items():
             with self.subTest(status=status):
                 check = self.evaluate({}, head)
-                self.assertEqual((check.status, check.github_only, check.rules), (status, None, 6))
-
-    def test_given_a_failed_read_when_ship_asks_for_the_reason_then_it_raises(self):
-        self.change({"docs/x.md": PLAIN}, {"docs/x.md": EDITED})
-        checks = load("checks")
-        with git_raw_answering(is_listing, 128), self.assertRaises(checks.ShipFailure):
-            checks.merge_reason(self.repo, "HEAD")
+                self.assertEqual((check.status, check.rules), (status, 6))
 
 
 class CiPathTests(AllowlistTestCase):
@@ -983,7 +961,7 @@ class CiPathTests(AllowlistTestCase):
         return load("checks").evaluate(self.repo, "auto-improve/sample", "HEAD")
 
     def assertBlocked(self, check, path):
-        self.assertEqual((check.status, check.detail, check.github_only), ("ci-config", path, None))
+        self.assertEqual((check.status, check.detail), ("ci-config", path))
 
     def test_given_a_file_that_configures_ci_or_git_when_added_or_edited_then_the_check_names_it(self):
         for path in self.BLOCKED:
@@ -1283,7 +1261,7 @@ class CheckRulesTests(unittest.TestCase):
         state, head = load("state"), "a" * 40
         for rules, due in ((2, True), (3, True), (4, True), (5, True), (6, False)):
             with self.subTest(rules=rules):
-                check = {"sha": head, "status": "ready", "detail": None, "github_only": False, "rules": rules}
+                check = {"sha": head, "status": "ready", "detail": None, "rules": rules}
                 item = {"state": "waiting", "change": {"branch": "auto-improve/x", "head": head, "check": check}}
                 self.assertIs(state.check_is_due(item), due)
                 self.assertEqual(state.current_check(item), None if due else check)
@@ -1291,8 +1269,8 @@ class CheckRulesTests(unittest.TestCase):
     def test_given_a_check_without_rules_when_made_then_it_gets_the_current_ones(self):
         checks, common = load("checks"), load("common")
         self.assertEqual(common.CHECK_RULES, 6)
-        self.assertEqual(checks.Check("a" * 40, "ready", None, False).rules, common.CHECK_RULES)
-        self.assertEqual(checks.Check._fields, ("sha", "status", "detail", "github_only", "rules"))
+        self.assertEqual(checks.Check("a" * 40, "ready", None).rules, common.CHECK_RULES)
+        self.assertEqual(checks.Check._fields, ("sha", "status", "detail", "rules"))
 
 
 class ShipHelpTests(unittest.TestCase):

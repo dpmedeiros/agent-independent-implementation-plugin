@@ -524,16 +524,6 @@ class ReasonTextTests(unittest.TestCase):
     EXPECTED = {
         "ready-to-ship": "ready to ship",
         "pull-request-open": "pull request open",
-        "instruction-text": "changes a plugin's or skill's instructions",
-        "gate-changes-requested": "the separate review asked for changes",
-        "revised": "revised; needs your OK",
-        "rebase-conflict": "conflicts with the default branch",
-        "checks-failed": "checks failed",
-        "no-tests-ran": "no check passed on GitHub, and ship ran no tests that count for this fix",
-        "github-blocked": "GitHub won't merge it yet",
-        "push-failed": "push failed",
-        "waiting-for-checks": "waiting for checks",
-        "held": "held by the repo's hold window",
         "privacy": "contains private text",
         "ci-config": "changes CI or git configuration",  # H8 of Release 4.2
         "too-large": "too large to check",  # R3-20
@@ -570,10 +560,6 @@ def review_question(answered):
     return {"text": "Which flag?", "choices": None, "origin": "review", "answered": answered}
 
 
-def loop_question(answered=False):
-    return {"text": "Add plugin-b to the loop?", "choices": ["yes", "no"], "origin": "loop", "answered": answered}
-
-
 HEAD = "a" * 40
 CHECK_DETAILS = {"ready": None, "privacy": "credential in docs/x.txt", "ci-config": ".github/workflows/ci.yml",
                  "too-large": "git printed more than 64 MiB"}
@@ -583,7 +569,7 @@ OPEN_PULL_REQUEST = {"url": "https://github.com/example/pull/1", "state": "OPEN"
 
 def make_check(status, **changes):
     """A stored check of the item's head, made with the current rules. A None in `changes` leaves its field out."""
-    check = {"sha": HEAD, "status": status, "detail": CHECK_DETAILS[status], "github_only": False, "rules": 6,
+    check = {"sha": HEAD, "status": status, "detail": CHECK_DETAILS[status], "rules": 6,
              **changes}
     return {name: value for name, value in check.items() if name not in changes or value is not None}
 
@@ -616,7 +602,7 @@ class ApplyCheckTests(unittest.TestCase):
                                      ("waiting", "pull-request-open", "earlier"))
 
     def test_given_an_item_no_check_moves_when_a_check_is_applied_then_only_the_check_is_stored(self):
-        for state in ("open", "revising", "shipping", "merged", "done", "dismissed"):
+        for state in ("open", "merged", "done", "dismissed"):
             for status in ("ready", *BLOCKING):
                 with self.subTest(state=state, check=status):
                     self.assertEqual(self.after(state, None, status), (state, None, "earlier"))
@@ -655,7 +641,7 @@ class CurrentCheckTests(unittest.TestCase):
             "another head": make_check("ready", sha="b" * 40),
         }
         for name, check in cases.items():
-            for item_state in ("waiting", "approved", "blocked"):
+            for item_state in ("waiting", "blocked"):
                 with self.subTest(check=name, state=item_state):
                     state, item = load("state"), self.item(check, item_state)
                     self.assertIsNone(state.current_check(item))
@@ -708,24 +694,23 @@ class CurrentCheckTests(unittest.TestCase):
                     self.assertEqual(self.details_after_loading(rules, item_state), ("zorblax", "zorblax"))
 
     def test_given_an_old_check_on_an_item_no_check_moves_when_asked_then_none_is_due(self):
-        for item_state in ("open", "revising", "shipping", "merged", "done", "dismissed"):
+        for item_state in ("open", "merged", "done", "dismissed"):
             with self.subTest(state=item_state):
                 self.assertIs(load("state").check_is_due(self.item(make_check("ready", rules=None), item_state)), False)
 
     def test_given_each_check_when_the_status_is_written_then_protected_follows_a_current_check_only(self):
-        protected = {"detail": "changes guard hook hooks/read_gate.py", "github_only": True}
+        protected = {"detail": "changes guard hook hooks/read_gate.py"}
         cases = {
-            "ready": (make_check("ready"), False, False),
-            "protected": (make_check("ready", **protected), True, True),
-            "made with older rules": (make_check("ready", rules=None, **protected), None, None),
-            "privacy": ({**make_check("privacy"), "github_only": None}, None, None),
-            "none": (None, None, None),
+            "ready": (make_check("ready"), False),
+            "protected": (make_check("ready", **protected), True),
+            "made with older rules": (make_check("ready", rules=None, **protected), None),
+            "privacy": (make_check("privacy"), None),
+            "none": (None, None),
         }
-        for name, (check, protected, github_only) in cases.items():
+        for name, (check, protected) in cases.items():
             with self.subTest(check=name):
                 shown = load("state").status_item({**self.item(check), "reason": "ready-to-ship"})
-                self.assertEqual((shown["reason"], shown["protected"], shown["github_only"]),
-                                 ("ready-to-ship", protected, github_only))
+                self.assertEqual((shown["reason"], shown["protected"]), ("ready-to-ship", protected))
 
     def test_given_each_check_status_when_flagged_then_only_a_ready_one_that_says_why_is_protected(self):
         flags = {"ready": False, "privacy": None, "ci-config": None, "too-large": None}
@@ -771,52 +756,28 @@ class LabelTests(unittest.TestCase):
         self.assert_labels((
             ("open", make_item("open"), "finding"),
             ("open, change not cleared yet", make_item("open", change=True), "finding"),
-            ("revising without a change", make_item("revising"), "finding"),
             ("blocked change", make_item("blocked", change=True), "finding"),
-            ("revising with a change", make_item("revising", change=True), "fix"),
-            ("approved", make_item("approved", change=True), "fix"),
-            ("shipping", make_item("shipping", change=True), "fix"),
             ("merged", make_item("merged", change=True), "fix"),
             ("waiting", make_item("waiting", change=True), "approval"),
         ))
 
-    def test_given_an_unanswered_question_when_labeled_then_the_item_is_a_question(self):
+    def test_given_an_old_items_stored_question_when_labeled_then_its_state_and_change_decide(self):
         asked = review_question(answered=False)
         self.assert_labels((
-            ("loop question", make_item("open", kind="question", question=loop_question()), "question"),
-            ("finding", make_item("open", question=asked), "question"),
-            ("waiting change", make_item("waiting", change=True, question=asked), "question"),
-            ("blocked change", make_item("blocked", change=True, question=asked), "question"),
-        ))
-
-    def test_given_an_answered_review_question_when_labeled_then_the_state_decides_again(self):
-        answered = review_question(answered=True)
-        self.assert_labels((
-            ("open", make_item("open", question=answered), "finding"),
-            ("revising without a change", make_item("revising", question=answered), "finding"),
-            ("revising with a change", make_item("revising", change=True, question=answered), "fix"),
-            ("waiting", make_item("waiting", change=True, question=answered), "approval"),
+            ("open", make_item("open", question=asked), "finding"),
+            ("waiting change", make_item("waiting", change=True, question=asked), "approval"),
+            ("blocked change", make_item("blocked", change=True, question=asked), "finding"),
         ))
 
 
 class IsListedTests(unittest.TestCase):
     def test_given_an_item_in_each_state_when_checked_then_only_unfinished_states_are_listed(self):
-        states = {"open": True, "revising": True, "waiting": True, "blocked": True, "approved": True, "shipping": True,
-                  "merged": True, "resolved": False, "done": False, "dismissed": False}
+        states = {"open": True, "waiting": True, "blocked": True, "merged": True, "resolved": False, "done": False,
+                  "dismissed": False}
         for state, expected in states.items():
             for change in (False, True):
                 with self.subTest(state=state, change=change):
                     self.assertIs(load("state").is_listed(make_item(state, change=change)), expected)
-
-    def test_given_a_question_when_checked_then_its_state_decides(self):
-        cases = (
-            ("open loop question", make_item("open", kind="question", question=loop_question()), True),
-            ("answered loop question", make_item("done", kind="question", question=loop_question(True)), False),
-            ("dismissed finding, unanswered", make_item("dismissed", question=review_question(False)), False),
-        )
-        for name, item, expected in cases:
-            with self.subTest(case=name):
-                self.assertIs(load("state").is_listed(item), expected)
 
 
 class StartReaderTests(unittest.TestCase):
@@ -1046,59 +1007,6 @@ class WorkerLockContentTests(unittest.TestCase):
         self.assertIsNotNone(lock, "ship was turned away from a free lock")
         self.addCleanup(lock.close)
         self.assertEqual(read_holder(self.state)["what"], "ship")
-
-
-class TouchesLoopFilesTests(unittest.TestCase):
-    ORDINARY = [("M", "README.md"), ("A", "docs/new.md")]
-
-    def test_given_a_loop_or_guard_file_when_checked_then_it_counts_at_any_position(self):
-        paths = ("loop/worker.py", "loop/prompt.md", "hooks/hooks.json", "hooks/hook_end.py", "hooks/hook_start.py",
-                 "skills/improvement-loop-setup/SKILL.md", "claude/skills/improvement-loop-setup/SKILL.md",
-                 "hooks/shell_guard.py", "hooks/read_gate.py", "hooks/gate_rules.py",
-                 "hooks/routing.py", "nested/plugin/hooks/routing.py", "hooks/mod/register.tsx")
-        for path in paths:
-            for position in range(len(self.ORDINARY) + 1):
-                with self.subTest(path=path, position=position):
-                    # Given
-                    changed = [*self.ORDINARY[:position], ("M", path), *self.ORDINARY[position:]]
-
-                    # When / Then
-                    self.assertIs(load("privacy").touches_loop_files(changed), True)
-
-    def test_given_another_protected_path_first_when_checked_then_a_later_loop_file_still_counts(self):
-        # Given the manual-merge rules report only the first match, here an agent definition.
-        changed = [("M", "agents/designer.md"), ("M", ".mcp.json"), ("M", "loop/worker.py")]
-
-        # When / Then
-        self.assertIs(load("privacy").touches_loop_files(changed), True)
-
-    def test_given_a_loop_file_on_either_side_of_a_rename_or_deleted_when_checked_then_it_counts(self):
-        cases = {
-            "rename source": "R100\tloop/worker.py\tscripts/worker.py",
-            "rename destination": "R100\tscripts/worker.py\tloop/worker.py",
-            "deleted": "D\tloop/worker.py",
-        }
-        for name, name_status in cases.items():
-            with self.subTest(case=name):
-                # Given
-                privacy = load("privacy")
-                changed = privacy.parse_name_status_z("M\0README.md\0" + name_status.replace("\t", "\0") + "\0")
-
-                # When / Then
-                self.assertIs(privacy.touches_loop_files(changed), True)
-
-    def test_given_no_loop_file_when_checked_then_the_result_is_false(self):
-        cases = {
-            "no change": [],
-            "ordinary files": self.ORDINARY,
-            "other protected paths": [("M", "agents/designer.md"), ("M", "hooks/record.py"), ("M", ".mcp.json"),
-                                      ("D", "tests/test_x.py"), ("M", ".github/workflows/ci.yml")],
-            "similar names": [("M", "loopback/worker.py"), ("M", "docs/loop/x.md"), ("M", "docs/shell_guard.py.md"),
-                              ("M", "skills/improvement-loop-setup-notes/SKILL.md")],
-        }
-        for name, changed in cases.items():
-            with self.subTest(case=name):
-                self.assertIs(load("privacy").touches_loop_files(changed), False)
 
 
 if __name__ == "__main__":

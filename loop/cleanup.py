@@ -113,21 +113,14 @@ def last_seen_of(item: dict) -> str | None:
     return min(known, key=loop_state.days_since) if known else item.get("created")
 
 
-def is_open_question(item: dict) -> bool:
-    """Tell whether an item is one of the loop's own questions, which stays until it is answered or dismissed."""
-    question = item.get("question")
-    return item.get("kind") == "question" and not (isinstance(question, dict) and question.get("answered"))
-
-
 def is_old(item: dict, days: int) -> bool:
     """Tell whether an item is old enough to go (K18): a `done` item 90 days after its last change; a dismissed item and
-    an `open` finding with no change, but not one of the loop's own open questions, more than `days` dates after the
-    day it was last seen. An item with any other state, or an open one with a change, never is."""
+    an `open` finding with no change more than `days` dates after the day it was last seen. An item with any other state, or an open one with a change, never is."""
     state = item.get("state")
     if state == "done":
         age = loop_state.days_since(item.get("updated"))
         return age is not None and age > DONE_DAYS
-    if state == "dismissed" or (state == "open" and not item.get("change") and not is_open_question(item)):
+    if state == "dismissed" or (state == "open" and not item.get("change")):
         age = loop_state.days_since(last_seen_of(item))
         return age is not None and age > days
     return False
@@ -271,14 +264,6 @@ class ClearPlan(NamedTuple):
     checkouts: Checkouts
 
 
-def clear_blocker(item: dict, checkouts: Checkouts) -> str | None:
-    """Return why an item can't be cleared now (K44), or None: its branch is being shipped, or what `reach_problem`
-    says."""
-    if item.get("state") == "shipping":
-        return "its branch is being shipped"
-    return reach_problem(item, checkouts)
-
-
 def plan_clear(document: dict, settings: dict, number: int | None = None) -> ClearPlan:
     """Sort the items, or only item `number`, into those `improve clear` may delete and those it keeps."""
     checkouts = Checkouts(settings)
@@ -286,7 +271,7 @@ def plan_clear(document: dict, settings: dict, number: int | None = None) -> Cle
     for item in loop_state.all_items(document):
         if number is not None and item["id"] != number:
             continue
-        why = clear_blocker(item, checkouts)
+        why = reach_problem(item, checkouts)
         if why:
             kept[item["id"]] = why
         else:

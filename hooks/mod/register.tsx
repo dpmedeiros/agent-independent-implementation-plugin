@@ -7,8 +7,8 @@ const PANE = "improvement-loop"
 const TITLE = "Improvement loop"
 const NOT_INSTALLED = "The improvement loop isn't installed."
 const MAX_ROWS = 100 // A tree past the engine's limits draws nothing.
-const LABELS = ["approval", "finding", "question", "fix"]
-const STATES = ["open", "revising", "waiting", "blocked", "approved", "shipping", "merged"]
+const LABELS = ["approval", "finding", "fix"]
+const STATES = ["open", "waiting", "blocked", "merged"]
 const NAME = /^[A-Za-z0-9._-]{1,100}$/
 const PLUGIN_ID = /^[A-Za-z0-9._-]{1,100}@[A-Za-z0-9._-]{1,100}$/
 const DATE = /^\d{4}-\d{2}-\d{2}$/
@@ -27,7 +27,6 @@ function counts(data: any, items: any[]) {
   const parts = [
     ...plural(labelled("approval"), "fix needs your OK", "fixes need your OK"),
     ...plural(labelled("finding"), "finding", "findings"),
-    ...plural(labelled("question"), "question", "questions"),
     ...plural(count(data.expired), "finding expired", "findings expired"),
     ...plural(count(warnings.failed_runs), "failed run", "failed runs"),
     ...plural(count(warnings.skipped_repos), "repo skipped", "repos skipped"),

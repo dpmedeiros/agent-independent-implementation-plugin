@@ -22,7 +22,7 @@ sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
 import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import run, write_executable  # noqa: E402
 import test_loop_acceptance as acceptance  # noqa: E402
-from loop import install  # noqa: E402
+from loop import install, launcher  # noqa: E402
 
 # An empty entry and `.` both name the working directory; `tools` names a folder inside it.
 ENTRIES = (("empty entry", "", ""), ("dot entry", ".", ""), ("relative folder", "tools", "tools"))
@@ -182,8 +182,8 @@ RECORDING_IMPROVE = "import json, sys\nprint(json.dumps(sys.argv))\n"
 
 
 def old_launcher(state):
-    return OLD_LAUNCHER.format(python=install.shell_double_quoted(str(state / "python")),
-                               root=install.shell_double_quoted(str(state / "plugin_root"))).encode("utf-8")
+    return OLD_LAUNCHER.format(python=launcher.shell_double_quoted(str(state / "python")),
+                               root=launcher.shell_double_quoted(str(state / "plugin_root"))).encode("utf-8")
 
 
 def binding_modes_prefix():
@@ -455,8 +455,8 @@ PYTHONPATH_LAUNCHER = ('#!/bin/sh\n'
 
 
 def pythonpath_launcher(state):
-    return PYTHONPATH_LAUNCHER.format(python=install.shell_double_quoted(str(state / "python")),
-                                      root=install.shell_double_quoted(str(state / "plugin_root"))).encode("utf-8")
+    return PYTHONPATH_LAUNCHER.format(python=launcher.shell_double_quoted(str(state / "python")),
+                                      root=launcher.shell_double_quoted(str(state / "plugin_root"))).encode("utf-8")
 
 
 class PythonPathLauncherReplacementTests(LauncherTestCase):

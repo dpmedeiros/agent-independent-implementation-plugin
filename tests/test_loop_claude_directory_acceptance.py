@@ -34,7 +34,7 @@ HOOK_MISMATCH = ("the loop reads sessions from another Claude Code directory tha
 CONSENT = ("If you install the timer, every 15 minutes it starts a background Claude session to review each Claude "
            "Code session you have left for two hours whose repos got commits, at most 2 each time and 10 a day. "
            "Without the timer, reviews run only when you run improve review. Reviews use your tokens. Nothing is "
-           "pushed until you run improve ship.")
+           "pushed until you run improve ship, unless you set a repo to ship = \"pr\".")
 SETUP_SKILL = PLUGIN_ROOT / "claude" / "skills" / "improvement-loop-setup" / "SKILL.md"
 
 

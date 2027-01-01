@@ -17,7 +17,9 @@ import tomllib
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
 
 import git_fixtures as fixtures  # noqa: E402
-from loop_sandbox import PLUGIN_ROOT, install_git_call_logger, read_json_lines, run  # noqa: E402
+from loop_sandbox import (  # noqa: E402
+    PLUGIN_ROOT, REAL_GIT, install_git_call_logger, read_json_lines, run, write_executable,
+)
 import timer_fixtures as timers  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
     BRANCH, IMPROVE, INSTALL, PLUGIN, InstallTestCase, ImproveTestCase, assistant_line, jira_style_key, loop_branch,
@@ -963,6 +965,25 @@ class CloneFailureTests(CloneTestCase):
                 self.assertIn(result.stderr.strip(), [
                     f"error: {shown} is an address; name the folder to clone it into with --clone-to"
                     for shown in (address, cut)])
+
+    def test_given_an_address_with_a_slash_in_its_query_when_the_clone_fails_then_nothing_holds_the_token(self):
+        secret = "SECRET"
+        address = f"https://host/x?token=a/{secret}"
+        # Git names the address it couldn't reach, query and all.
+        message = shlex.quote(f"fatal: unable to access '{address}/': refused for the test")
+        write_executable(self.sandbox.bin / "git", f"""#!/bin/sh
+case " $* " in
+    *" clone "*) printf '%s\\n' {message} >&2; exit 128 ;;
+esac
+exec {shlex.quote(REAL_GIT)} "$@"
+""")
+
+        result = self.clone_install(address)
+
+        self.assertFailed(result)
+        self.assertNotIn(secret, result.stdout + result.stderr)
+        self.assertIn(str(self.into / "x"), result.stdout)
+        self.assertFalse((self.into / secret).exists())
 
     def test_given_clone_to_without_an_address_when_installed_then_the_arguments_are_refused(self):
         result = self.clone_install(self.plain)

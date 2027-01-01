@@ -124,7 +124,6 @@ class CheckFields(NamedTuple):
     sha: str
     status: str
     detail: str | None
-    github_only: bool | None
     rules: int
 
 
@@ -132,14 +131,12 @@ class Check(CheckFields):
     """What the listing checks found for a change at one commit. `status` is `ready`, `privacy`, `ci-config` or
     `too-large`; `detail` says why a `ready` change is to a protected path, names the paths or the kinds and places of
     the matches behind another status, or the limit a `too-large` check reached, in at most DETAIL_LIMIT
-    characters; `github_only` says the change touches this plugin's own loop files, and is None for a status that
-    stopped the checks before they looked; `rules` is the version of the merge rules that made the result."""
+    characters; `rules` is the version of the merge rules that made the result."""
 
     __slots__ = ()
 
-    def __new__(cls, sha: str, status: str, detail: str | None, github_only: bool | None,
-                rules: int = common.CHECK_RULES):
-        return super().__new__(cls, sha, status, None if detail is None else detail[:DETAIL_LIMIT], github_only, rules)
+    def __new__(cls, sha: str, status: str, detail: str | None, rules: int = common.CHECK_RULES):
+        return super().__new__(cls, sha, status, None if detail is None else detail[:DETAIL_LIMIT], rules)
 
 
 def base_of(checkout: Path) -> str:
@@ -332,19 +329,6 @@ def require_no_ci_changes(checkout: Path, head: str) -> None:
     path = configuring_path(checkout, default, head, changed_files(checkout, base, head))
     if path:
         raise ShipFailure(privacy.ci_block_message(path))
-
-
-def merge_reason(checkout: Path, head: str) -> str | None:
-    """Return why the change from the default branch to head needs a manual merge, or None: the older rules' reason,
-    else the allowed kinds' reason."""
-    base = inspect_step(checkout, "merge-base", base_of(checkout), head, failure="could not find the merge base")
-    return merge_reason_over(checkout, base, head, changed_files(checkout, base, head))
-
-
-def merge_reason_over(checkout: Path, base: str, head: str, changed: list[tuple[str, str]]) -> str | None:
-    """Return why the change from base to head needs a manual merge, given its changed files, or None: the older rules'
-    reason, else the allowed kinds'."""
-    return merge_status(checkout, base, head, changed)[1]
 
 
 def protected_reason(checkout: Path, base: str, head: str, changed: list[tuple[str, str]]) -> str | None:
@@ -1067,30 +1051,18 @@ def what_changed(entry: Entry) -> str:
 # Listing
 
 
-def branch_status(repo: Path, branch: str) -> str:
-    head = common.quarantine_ref(repo, branch)
-    try:
-        require_private_text_free(repo, branch, head)
-        require_no_ci_changes(repo, head)
-        reason = merge_reason(repo, head)
-    except ShipFailure as failure:
-        return str(failure)
-    return f"manual merge: {reason}" if reason else "ready"
-
-
 def evaluate(repo: Path, branch: str, head: str) -> Check | None:
     """Run the privacy scan, the CI and git configuration block and the protected-path rules on a commit, in that order,
     and return what they found, or None when a git read failed: a check that can't run says nothing, and the next
     listing retries.
 
-    `github_only` looks at every changed path, so a loop file behind another protected file still counts. A limit of
-    R3-20 gives `too-large`, with the limit's text.
+    A limit of R3-20 gives `too-large`, with the limit's text.
     """
     try:
         with budget():
             return evaluate_within(repo, branch, head)
     except TooLarge as stopped:
-        return Check(head, "too-large", str(stopped), None)
+        return Check(head, "too-large", str(stopped))
     except (ShipFailure, RecursionError):
         return None
 
@@ -1098,15 +1070,15 @@ def evaluate(repo: Path, branch: str, head: str) -> Check | None:
 def evaluate_within(repo: Path, branch: str, head: str) -> Check:
     hits = privacy_hits(repo, branch, head)
     if hits:
-        return Check(head, "privacy", ", ".join(hits), None)
+        return Check(head, "privacy", ", ".join(hits))
     default = base_of(repo)
     base = inspect_step(repo, "merge-base", default, head, failure="could not find the merge base")
     changed = changed_files(repo, base, head)
     path = configuring_path(repo, default, head, changed)
     if path:
-        return Check(head, "ci-config", path, None)
+        return Check(head, "ci-config", path)
     reason = protected_reason(repo, base, head, changed)
-    return Check(head, READY, reason, privacy.touches_loop_files(changed) and is_loop_repo(repo, base))
+    return Check(head, READY, reason)
 
 
 def merge_status(repo: Path, base: str, head: str, changed: list[tuple[str, str]]) -> tuple[str, str | None]:

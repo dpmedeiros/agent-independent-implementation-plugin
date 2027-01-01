@@ -327,22 +327,6 @@ class FailedTestRunTests(PartATestCase):
 
 
 class WordingTests(PartATestCase):
-    def test_given_an_item_waiting_for_a_counted_test_when_shown_then_it_says_what_ship_ran(self):  # R5-A1, N2
-        self.world()
-        self.assertSucceeded(self.improve())
-        path = self.sandbox.state / "state.json"
-        document = json.loads(path.read_text(encoding="utf-8"))
-        document["items"]["1"].update(state="waiting", reason="no-tests-ran", detail=None)
-        path.write_text(json.dumps(document), encoding="utf-8")
-
-        results = [self.improve(), self.improve("show", "1")]
-
-        for result in results:
-            self.assertSucceeded(result)
-            self.assertNothingForbidden(result.stdout)
-        self.assertIn("no check passed on GitHub, and ship ran no tests that count for this fix",
-                      "".join(result.stdout for result in results))
-
     def test_given_the_help_texts_then_none_says_that_nothing_ran(self):  # R5-A1
         self.sandbox = self.new_sandbox()
         for arguments in (("--help",), ("ship", "--help")):
@@ -368,10 +352,10 @@ class LoopRepoTests(PartATestCase):
         self.assertEqual(len(items), 1, result.stdout)
         return items[0]
 
-    def assertHeld(self, github_only, detail):
+    def assertHeld(self, detail):
         listed = self.listed()
-        self.assertEqual((listed["reason"], listed["protected"], listed["github_only"]),
-                         ("ready-to-ship", True, github_only))
+        self.assertEqual((listed["reason"], listed["protected"]),
+                         ("ready-to-ship", True))
         shown = self.improve("show", "1")
         self.assertIn(detail, shown.stdout)
 
@@ -379,24 +363,24 @@ class LoopRepoTests(PartATestCase):
         self.assertEnds(self.ship(), "; ship ran 1 test", OPENED)
         self.assertIn("Changes a protected path.", self.pull_request_body())
 
-    def test_given_the_loops_own_repo_when_a_loop_file_changes_then_it_is_held_for_github(self):
+    def test_given_the_loops_own_repo_when_a_loop_file_changes_then_it_is_named_as_the_loops_own_file(self):
         self.world(main=fixtures.manifests(LOOP_NAME, "1.2.3"), fix=LOOP_FIX)
-        self.assertHeld(True, self.OWN)
+        self.assertHeld(self.OWN)
         self.assertShippedAsProtected()
 
     def test_given_another_repo_when_a_loop_file_changes_then_it_is_only_a_protected_path(self):
         self.world(fix=LOOP_FIX)
-        self.assertHeld(False, self.ELSEWHERE)
+        self.assertHeld(self.ELSEWHERE)
         self.assertShippedAsProtected()
 
     def test_given_another_repo_when_a_guard_hook_changes_then_it_is_a_protected_path(self):
         self.world(fix={"hooks/shell_guard.py": "VALUE = 1\n"})
-        self.assertHeld(False, "changes protected path hooks/shell_guard.py")
+        self.assertHeld("changes protected path hooks/shell_guard.py")
 
     def test_given_only_the_root_manifest_names_the_loop_then_it_is_the_loops_repo(self):
         main = {**fixtures.manifests(LOOP_NAME, "1.2.3"), ".claude-plugin/plugin.json": None}
         self.world(main=main, fix=LOOP_FIX)
-        self.assertHeld(True, self.OWN)
+        self.assertHeld(self.OWN)
 
     def test_given_a_manifest_that_is_not_an_object_or_is_missing_then_it_is_not_the_loops_repo(self):
         cases = {
@@ -407,16 +391,16 @@ class LoopRepoTests(PartATestCase):
         for name, main in cases.items():
             with self.subTest(manifest=name):
                 self.world(main=main, fix=LOOP_FIX)
-                self.assertHeld(False, self.ELSEWHERE)
+                self.assertHeld(self.ELSEWHERE)
 
     def test_given_only_the_branch_names_the_loop_then_it_is_not_the_loops_repo(self):
         self.world(fix={**fixtures.manifests(LOOP_NAME, "1.2.4"), **LOOP_FIX})
-        self.assertHeld(False, self.ELSEWHERE)
+        self.assertHeld(self.ELSEWHERE)
 
     def test_given_the_branch_renames_the_loops_manifest_then_the_base_still_decides(self):
         self.world(main=fixtures.manifests(LOOP_NAME, "1.2.3"),
                    fix={**fixtures.manifests(PLUGIN, "1.2.4"), **LOOP_FIX})
-        self.assertHeld(True, self.OWN)
+        self.assertHeld(self.OWN)
 
     def test_given_a_check_stored_under_rules_4_then_the_fix_is_checked_again(self):
         self.world(fix=LOOP_FIX)
@@ -429,7 +413,7 @@ class LoopRepoTests(PartATestCase):
                                    "github_only": True, "rules": 4}
         path.write_text(json.dumps(document), encoding="utf-8")
 
-        self.assertHeld(False, self.ELSEWHERE)
+        self.assertHeld(self.ELSEWHERE)
         self.assertEqual(self.stored_item_of(BRANCH)["change"]["check"]["rules"], 6)
 
 

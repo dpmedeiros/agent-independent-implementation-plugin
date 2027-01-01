@@ -57,7 +57,6 @@ Everything that needs you is one numbered list of items:
   finding    a problem a review found, with no change ready to ship
   fix        a prepared change that needs nothing from you right now
   approval   a fix that waits for your OK
-  question   something only you can answer
 
 Commands:
   improve                       List the items, what is running, and any warnings.

@@ -179,9 +179,8 @@ class CleanupTests(OldItemsTestCase):
             item(4, "dismissed", seen=14, changed=100, **old),
             item(5, seen=15, repo=None, **new), item(6, seen=14, repo=None, **old),
             item(7, seen=15, question=review_question(), **new),
-            item(8, seen=400, changed=400, kind="question", question={**review_question(), "origin": "loop"}, **old),
             item(9, seen=15, repo=GONE_APP, **new))
-        kept = {str(number): self.item(number) for number in (2, 4, 6, 8)}
+        kept = {str(number): self.item(number) for number in (2, 4, 6)}
 
         # When
         self.clean_up()
@@ -190,7 +189,7 @@ class CleanupTests(OldItemsTestCase):
         self.assertEqual(self.items(), kept)
         self.assertEqual(self.stored_state()["next_id"], 10)
         self.assertNotIn("MARKER", self.state_file("state.json").read_text(encoding="utf-8"))
-        self.assertNoItemComesBack(2, 4, 6, 8)
+        self.assertNoItemComesBack(2, 4, 6)
 
     def test_given_a_local_date_that_differs_when_cleaned_up_then_utc_dates_decide(self):
         for zone in FAR_ZONES:
@@ -1055,14 +1054,13 @@ class ClearTests(OldItemsTestCase):
         self.assertNotAsked(result)
 
     def test_given_items_the_loop_still_follows_when_cleared_then_each_is_refused_with_its_reason(self):
-        # Given #5 with a pull request, #6 that ships and #8 with only an open pull request.
+        # Given #5 with a pull request and #8 with only an open pull request.
         items = [self.item_with_ref(5, reason="pull-request-open", pr=open_pull_request()),
-                 self.item_with_ref(6, "shipping"),
                  self.item_with_ref(8, pr=open_pull_request())]
         self.store(*items)
         self.settle()
         before, called = self.loop_data(), self.sandbox.gh_calls()
-        for number in (5, 6, 8):
+        for number in (5, 8):
             with self.subTest(number=number):
                 # When
                 result = self.clear(number)
@@ -1317,7 +1315,7 @@ class ClearTests(OldItemsTestCase):
         for label in ("no item", "only an item that stays"):
             with self.subTest(label):
                 # Given
-                items = [] if label == "no item" else [self.item_with_ref(1, "shipping")]
+                items = [] if label == "no item" else [self.item_with_ref(1, reason="pull-request-open", pr=open_pull_request())]
                 self.store_expired(*items)
                 before = self.items()
 

@@ -408,15 +408,6 @@ def ci_block_message(path: str) -> str:
     return f"blocked: changes CI or git configuration ({path})"
 
 
-def touches_loop_files(changed: list[tuple[str, str]]) -> bool:
-    """Tell whether any changed path, on either side of a rename, is one of this plugin's own loop or guard files.
-
-    Only GitHub merges such a change. Unlike `manual_merge_reason`, which reports the first rule that matches, this
-    looks at every path.
-    """
-    return any(is_loop_file(path) for _status, path in changed)
-
-
 def is_loop_file(path: str) -> bool:
     """Tell whether a path is one of the plugin's own loop or guard files, or a link or submodule that replaces some."""
     return is_guard_hook(path) or any(is_at(path, target) for target in (*LOOP_FILES, *LOOP_DIRECTORIES))

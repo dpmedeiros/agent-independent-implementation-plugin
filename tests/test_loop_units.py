@@ -3633,23 +3633,6 @@ class CiConfigBlockUseTests(unittest.TestCase):
         git(self.repo, "checkout", "-q", "main")
         return f"auto-improve/{suffix}"
 
-    def test_given_a_quarantined_branch_when_its_status_is_listed_then_only_a_github_change_is_blocked(self):
-        cases = (
-            (".github/workflows/ci.yml", f"{CI_BLOCK_PREFIX} (.github/workflows/ci.yml)"),
-            ("docs/github.md", "ready"),
-            ("src/github.py", "manual merge: adds src/github.py, which doesn't merge by itself"),
-        )
-        for index, (relative, expected) in enumerate(cases):
-            with self.subTest(path=relative):
-                # Given
-                branch = self.quarantine_change(relative, f"case-{index}")
-
-                # When
-                result = load("improve").branch_status(self.repo, branch)
-
-                # Then
-                self.assertEqual(result, expected)
-
     def test_given_a_github_change_when_shipped_then_it_is_refused_before_any_gh_call_or_push(self):
         # Given
         branch = self.quarantine_change(".github/workflows/ci.yml", "ci-change")

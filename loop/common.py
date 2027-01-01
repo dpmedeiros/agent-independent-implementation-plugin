@@ -98,8 +98,7 @@ INSPECTION_FLAGS = (
 # Only `log` has a mailmap: a .mailmap in the checkout could otherwise show a private author address as another.
 LOG_FLAGS = ("--no-mailmap",)
 # The version of the merge rules a stored check was made under. A check made under another version is run again. It
-# rises with any later released change to the rules in checks.py or privacy.py that decide which changes merge or ship
-# without a person.
+# rises with any later released change to the rules in checks.py or privacy.py that decide what a check finds.
 CHECK_RULES = 6
 # Claude Code's sandbox needs these on Linux; macOS needs nothing extra.
 LINUX_SANDBOX_TOOLS = ("bwrap", "socat")
@@ -683,25 +682,31 @@ def published_state(state: Path) -> dict[str, dict] | None:
 
 def ready_branches(repo: Path, names: set[str]) -> list[str]:
     """Return the branches among `names` (loop.state.ready_names) whose quarantine ref in the user repo is ahead of its
-    default branch. A missing repo, or one whose default branch can't be told or read, has no ready branches."""
-    try:
-        base = base_ref(repo) if is_directory(repo) else None
-    except CheckoutUnreadable:
-        base = None
-    if base is None:
+    default branch. A repo that isn't there has no ready branches. Raises CheckoutUnreadable when the default branch,
+    the refs or a count can't be read."""
+    if not is_directory(repo):
         return []
+    base = base_ref(repo)
+    if base is None:
+        raise CheckoutUnreadable(no_base_reason(repo))
     prefix = quarantine_prefix(repo)
-    listing = git(repo, "for-each-ref", "--format=%(refname)", prefix)
+    listing = read_checkout(repo, "for-each-ref", "--format=%(refname)", prefix)
     # Git ends each name with a newline and allows other line separators inside one, so only newlines split.
-    refs = listing.stdout.split("\n") if listing.returncode == 0 else []
-    branches = [LOOP_BRANCH_PREFIX + ref.removeprefix(prefix) for ref in refs if ref]
+    branches = [LOOP_BRANCH_PREFIX + ref.removeprefix(prefix) for ref in listing.split("\n") if ref]
     return [branch for branch in branches
             if branch in names and has_commits_ahead(repo, base, quarantine_ref(repo, branch))]
 
 
 def has_commits_ahead(repo: Path, base: str, ref: str) -> bool:
-    count = git_output(repo, "rev-list", "--count", f"{base}..{ref}")
-    return count is not None and count.isdigit() and int(count) > 0
+    return int(read_checkout(repo, "rev-list", "--count", f"{base}..{ref}")) > 0
+
+
+def read_checkout(repo: Path, *arguments: str) -> str:
+    """Return the stdout of checkout_git. Raises CheckoutUnreadable when the command fails."""
+    result = checkout_git(repo, *arguments)
+    if result.returncode != 0:
+        raise CheckoutUnreadable(f"git {subcommand_of(arguments)} failed: {failure_text(result.stderr)}")
+    return result.stdout
 
 
 def missing_sandbox_tools(platform: str | None = None) -> list[str]:

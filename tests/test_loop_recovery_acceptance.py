@@ -561,7 +561,7 @@ class ReusedBranchNameTests(RecoveryTestCase):
         fixtures.set_quarantine_ref(self.sandbox, PLUGIN, BRANCH, head)
         document = self.stored_state()
         first = document["items"]["1"]
-        document["items"]["2"] = {**first, "id": 2, "token": "f" * len(first["token"]), "state": "waiting",
+        document["items"]["2"] = {**first, "id": 2, "state": "waiting",
                                   "reason": "not-checked", "replies": [],
                                   "change": {**first["change"], "head": head, "check": None}}
         document["next_id"] = 3
@@ -1466,7 +1466,7 @@ class HandEditedStateTests(RecoveryTestCase):
 class SessionStartTests(RecoveryTestCase):
     def test_given_an_item_with_an_unusable_label_when_a_session_starts_then_the_others_are_counted(self):
         # Given
-        odd, *others = status_items(finding=1, approval=1, question=1)
+        odd, *others = status_items(finding=2, approval=1)
         odd["label"] = ["finding"]
         write_status(self.sandbox, status_document([odd, *others], failed_runs=1))
 
@@ -1476,7 +1476,7 @@ class SessionStartTests(RecoveryTestCase):
         # Then
         self.assertSucceeded(result)
         message = json.loads(result.stdout or "{}").get("systemMessage", "")
-        self.assertIn("Improvement loop: 1 fix needs your OK, 1 question - run `improve` to see them", message)
+        self.assertIn("Improvement loop: 1 fix needs your OK, 1 finding - run `improve` to see them", message)
         self.assertIn("1 loop run(s) failed", message)
 
     def message_for(self, document):

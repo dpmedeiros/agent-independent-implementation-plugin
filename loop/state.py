@@ -17,7 +17,6 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
 import time
 
 from loop import common, config as loop_config, transcripts
@@ -26,9 +25,9 @@ from loop.transcripts import read_regular_file
 SCHEMA = 1
 NEWER_MESSAGE = "the loop was updated by a newer plugin version; run improve from a session started after the update"
 NOT_CONFIGURED = "improvement loop not configured; run install.py (see the guide)"
-LISTED_STATES = ("open", "revising", "waiting", "blocked", "approved", "shipping", "merged")
-CHECKED_STATES = ("waiting", "approved", "blocked")
-FIX_STATES = ("revising", "approved", "shipping", "merged", "done")
+LISTED_STATES = ("open", "waiting", "blocked", "merged")
+CHECKED_STATES = ("waiting", "blocked")
+FIX_STATES = ("merged", "done")
 BLOCKING_STATUSES = ("privacy", "ci-config", "too-large")
 # The reasons of a `done` item whose fix reached its origin, as a merge or as a branch.
 PUBLISHED_REASONS = ("shipped", "pushed", "applied")
@@ -63,16 +62,6 @@ ITEM_TYPES = {
 REASON_TEXTS = {
     "ready-to-ship": "ready to ship",
     "pull-request-open": "pull request open",
-    "instruction-text": "changes a plugin's or skill's instructions",
-    "gate-changes-requested": "the separate review asked for changes",
-    "revised": "revised; needs your OK",
-    "rebase-conflict": "conflicts with the default branch",
-    "checks-failed": "checks failed",
-    "no-tests-ran": "no check passed on GitHub, and ship ran no tests that count for this fix",
-    "github-blocked": "GitHub won't merge it yet",
-    "push-failed": "push failed",
-    "waiting-for-checks": "waiting for checks",
-    "held": "held by the repo's hold window",
     "privacy": "contains private text",
     "ci-config": "changes CI or git configuration",
     "too-large": "too large to check",
@@ -163,15 +152,8 @@ def days_since(stamp: object) -> int | None:
     return None if then is None else (datetime.now(timezone.utc).date() - then).days
 
 
-def has_unanswered_question(item: dict) -> bool:
-    question = item.get("question")
-    return isinstance(question, dict) and not question.get("answered")
-
-
 def label(item: dict) -> str:
-    """Return `finding`, `fix`, `approval` or `question` for an item, as the table of the design's 6.7 says."""
-    if item.get("kind") == "question" or has_unanswered_question(item):
-        return "question"
+    """Return `finding`, `fix` or `approval` for an item, as the table of the design's 6.7 says."""
     state = item.get("state")
     if not item.get("change"):
         return "finding"
@@ -217,15 +199,15 @@ def item_numbered(document: dict, number: int) -> dict | None:
 
 
 def new_item(document: dict, **fields) -> dict:
-    """Add an item with the next id and a fresh token to the document, set the given fields, and return it."""
+    """Add an item with the next id to the document, set the given fields, and return it."""
     number = document["next_id"]
     document["next_id"] = number + 1
     now = now_text()
     item = {
-        "id": number, "token": secrets.token_hex(4), "kind": "finding", "state": "open", "reason": None, "detail": None,
+        "id": number, "state": "open", "reason": None, "detail": None,
         "repo": None, "source": None, "files": [], "count": 1, "summary": "", "sessions": [], "brief": None,
-        "question": None, "change": None, "approval": None, "pr": None, "delivery": None, "last_fix": None,
-        "replies": [], "created": now, "updated": now,
+        "change": None, "pr": None, "delivery": None, "last_fix": None, "replies": [], "created": now, "updated": now,
+        "question": None,  # Nothing asks one, but 0.21.0 and earlier refuse a state.json whose item lacks the key.
         **fields,
     }
     document["items"][str(number)] = item
@@ -233,8 +215,7 @@ def new_item(document: dict, **fields) -> dict:
 
 
 def new_change(branch: str, head: str, head_date: str | None, tests: object = None) -> dict:
-    return {"branch": branch, "head": head, "head_date": head_date, "check": None, "shown": None, "tests": tests,
-            "gate": None}
+    return {"branch": branch, "head": head, "head_date": head_date, "check": None, "tests": tests}
 
 
 def set_state(item: dict, state: str, reason: str | None, detail: str | None = None) -> None:
@@ -303,7 +284,7 @@ def ready_names(document: dict, repo_key: str) -> set[str]:
 def apply_check(item: dict, check: dict) -> None:
     """Store a check result on its item and let it decide the item's reason, as the design's R1-4 says.
 
-    A check always sets what `protected` and `github_only` report. It blocks an item, or makes a `waiting` or `blocked`
+    A check always sets what `protected` reports. It blocks an item, or makes a `waiting` or `blocked`
     one `ready to ship`. An unsettled item is never moved: its fix has left the machine.
     """
     before = snapshot(item)
@@ -317,8 +298,7 @@ def place(item: dict, check: dict) -> None:
     status = check["status"]
     if status in BLOCKING_STATUSES:
         set_state(item, "blocked", status, check["detail"])
-        item["approval"] = None
-    elif item["state"] in ("waiting", "blocked"):
+    else:
         set_state(item, "waiting", "ready-to-ship")
 
 
@@ -345,7 +325,6 @@ def dismiss(item: dict, reason: str | None) -> None:
     if item.get("state") == "done" and item.get("reason") == "gone":
         item["change"] = None
     set_state(item, "dismissed", None)
-    item["approval"] = None
     if reason:
         add_reply(item, "dismiss", reason)
     finish(item, before)
@@ -378,7 +357,6 @@ def record_outcome(item: dict, state: str | None = None, reason: str | None = No
             item["last_seen"] = today_text()  # The problem is unfixed again, so the findings window starts over (K18).
             item["change"] = None
         set_state(item, state, reason)
-        item["approval"] = None
     finish(item, before)
 
 
@@ -391,8 +369,7 @@ def move_head(change: dict, head: str) -> None:
 
 
 def pull_request_record(earlier: object, pr_state: str | None, url: str | None) -> dict:
-    record = dict(earlier) if isinstance(earlier, dict) else {"number": None, "url": None, "state": "OPEN",
-                                                              "by_loop": True, "opened_at": now_text()}
+    record = dict(earlier) if isinstance(earlier, dict) else {"number": None, "url": None, "state": "OPEN"}
     if url:
         record.update(url=url, number=pr_number(url))
     if pr_state:
@@ -404,7 +381,7 @@ def pull_request_record(earlier: object, pr_state: str | None, url: str | None) 
 
 
 def new_document() -> dict:
-    return {"schema": SCHEMA, "next_id": 1, "items": {}, "repos": {}, "skipped_repos": []}
+    return {"schema": SCHEMA, "next_id": 1, "items": {}}
 
 
 def read_document(state: Path) -> dict | None:
@@ -533,7 +510,7 @@ def drop_old_details(document: dict) -> None:
     for item in all_items(document):
         if item.get("state") in CHECKED_STATES and item.get("reason") in ("ready-to-apply", "unsafe-file"):
             set_state(item, "open", None)
-            item.update(change=None, approval=None, last_seen=today_text())
+            item.update(change=None, last_seen=today_text())
         check = item["change"].get("check") if isinstance(item.get("change"), dict) else None
         if isinstance(check, dict) and not (is_integer(check.get("rules")) and check["rules"] >= FIRST_SHORT_RULES):
             check["detail"] = item["detail"] = None
@@ -721,7 +698,7 @@ def status_item(item: dict) -> dict:
         "id": item["id"], "label": label(item), "state": item["state"],
         "reason": item["reason"] if item.get("reason") in {*REASON_TEXTS, *RETIRED_REASON_TEXTS} else None, "repo": safe_name(item.get("repo")),
         "head": change.get("head") if SAFE_SHA.fullmatch(str(change.get("head"))) else None,
-        "protected": protected_flag(check), "github_only": github_only_flag(check), "via_agent": via_agent(item),
+        "protected": protected_flag(check),
         "sessions": [entry["id"] for entry in sessions if isinstance(entry, dict) and common.is_safe_session_id(
             entry.get("id"))], "project": project, "date": date, "pr": status_pull_request(item.get("pr")),
     }
@@ -732,21 +709,10 @@ def protected_flag(check: dict | None) -> bool | None:
     return bool(check.get("detail")) if check and check.get("status") == "ready" else None
 
 
-def github_only_flag(check: dict | None) -> bool | None:
-    flag = check.get("github_only") if check else None
-    return flag if isinstance(flag, bool) else None
-
-
-def via_agent(item: dict) -> bool:
-    replies = item.get("replies")
-    last = replies[-1] if isinstance(replies, list) and replies else None
-    return isinstance(last, dict) and last.get("via") == "agent-session"
-
-
 def status_pull_request(pr: object) -> dict | None:
     if not isinstance(pr, dict) or not is_integer(pr.get("number")):
         return None
-    record = {"number": pr["number"], "by_loop": pr.get("by_loop") is True}
+    record = {"number": pr["number"]}
     url = pr.get("url")
     # Only GitHub's own address form: ship opens pull requests on github.com alone, and the pane links to this.
     if isinstance(url, str) and PULL_REQUEST_URL.fullmatch(url) and url.endswith(f"/pull/{pr['number']}"):
