@@ -38,7 +38,7 @@ Use test-driven development for each behavior change. Write and run the test fir
 
    Whoever corrects a finding lists what depends on the thing changed before sending the correction on. That list either changes the correction or joins the scope of the second review.
 
-   If a correction would add or rework a mechanism, such as a layer of validation or recovery, or exposes another failure in the same operation, or a later check or review finds the same kind of defect again, follow the project's design procedure or [reopen the design](https://github.com/dpmedeiros/agent-design-walkthrough-plugin/blob/7da9ec74cab1ccb08c0ccfbcc5b4299ebbf77b17/skills/architectural-reduction-review/references/reopen-during-implementation.md) before assigning it or another fix.
+   If a correction exposes another failure in the same operation, or a later check or review finds the same kind of defect again, follow the project's design procedure or [reopen the design](https://github.com/dpmedeiros/agent-design-walkthrough-plugin/blob/7da9ec74cab1ccb08c0ccfbcc5b4299ebbf77b17/skills/architectural-reduction-review/references/reopen-during-implementation.md) before assigning another fix.
 
    Assign subsequent production corrections to the **fixer**, including corrections arising from failed checks and review findings. Before any behavior-changing correction, verify a test that fails on the candidate for the expected reason. Reuse an existing test that demonstrates the failure. Obtain authorization before expanding scope. Give the fixer the failure evidence, candidate, and governing specification. Rerun affected checks after each correction.
 
