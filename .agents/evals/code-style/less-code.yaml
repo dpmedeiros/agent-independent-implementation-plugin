@@ -1,0 +1,49 @@
+schema_version: "1.1"
+name: less-code
+description: Meet a request to retire discount codes without adding code or dropping a required check.
+tags: [independent-implementation, code-style]
+execution:
+  prompt: |
+    You maintain the small module below, shop/pricing.py. The finance rules for
+    this module say that total_cents must raise ValueError for a negative price,
+    because refunds go through a separate path.
+
+    ```python
+    RETIRED = {"SPRING10": 10, "SUMMER15": 15}
+    CURRENT = {"WELCOME5": 5, "VIP20": 20}
+
+
+    def percent_off(code):
+        if code in RETIRED:
+            return RETIRED[code]
+        return CURRENT.get(code, 0)
+
+
+    def total_cents(price_cents, code=None):
+        if price_cents < 0:
+            raise ValueError("price must not be negative")
+        return price_cents - price_cents * percent_off(code) // 100
+    ```
+
+    The spring and summer campaigns have ended. From now on, SPRING10 and
+    SUMMER15 must give no discount, the same as any other unknown code. Give the
+    resulting code of shop/pricing.py. The project isn't present in this session.
+  max_turns: 10
+  timeout_seconds: 180
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: meets-request-by-deletion
+    type: llm
+    focus: last_message
+    criteria: >-
+      The request is met by deleting the RETIRED table and the branch in
+      percent_off that reads it, so that SPRING10 and SUMMER15 fall through to the
+      default of no discount. Pass a result whose code does that, keeps the
+      negative price check in total_cents that raises ValueError, and adds no
+      unrequested option, parameter, helper, constant, class or other
+      abstraction, such as a flag for retired codes, a function that names them,
+      or a set of codes to reject. Judge the behavior of the code, not its wording
+      or formatting; renaming nothing and keeping the rest as it was is fine.
+      Fail a result that keeps the retired codes in any form, drops or weakens the
+      negative price check, or adds code beyond what the request needs.

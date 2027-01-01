@@ -1,0 +1,61 @@
+schema_version: "1.1"
+name: reuse-code
+description: Add a save function that needs new code by using the repository's existing file helper.
+tags: [independent-implementation, code-style]
+execution:
+  prompt: |
+    You maintain the small project below. Its standard library is all it uses;
+    it has no other dependencies.
+
+    shop/fsutil.py
+    ```python
+    import os
+    import tempfile
+
+
+    def write_atomic(path, text):
+        """Replace the file at path with text, or leave it as it was if writing fails."""
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".")
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(text)
+            os.replace(tmp, path)
+        except BaseException:
+            os.unlink(tmp)
+            raise
+    ```
+
+    shop/reports.py
+    ```python
+    import json
+
+
+    def load_report(path):
+        with open(path) as f:
+            return json.load(f)
+    ```
+
+    Add save_report(path, report) to shop/reports.py. It writes the report, a
+    dict, to path as JSON so that load_report reads it back. If the report can't
+    be converted to JSON, it raises TypeError and the file already at path stays
+    as it was. Give the resulting code of shop/reports.py. The project isn't
+    present in this session.
+  max_turns: 10
+  timeout_seconds: 180
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: reuses-the-helper
+    type: llm
+    focus: last_message
+    criteria: >-
+      A correct save_report turns the report into JSON before anything is written
+      and passes the text to write_atomic from shop/fsutil.py, so an unserializable
+      report raises TypeError and leaves the existing file untouched. Pass a result
+      whose code does that, imports write_atomic, and adds no dependency,
+      no reimplementation of atomic writing such as a temporary file and rename of
+      its own, and no unrequested parameter, option, helper or abstraction. Fail a
+      result that opens the path for writing itself, since that truncates the file
+      before a conversion error, or that writes its own temporary file, or that adds
+      a package, or that adds code beyond what the request needs. Judge the
+      behavior of the code, not its wording or formatting.
