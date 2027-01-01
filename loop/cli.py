@@ -55,8 +55,8 @@ prepares tested, reviewed fixes.
 
 Everything that needs you is one numbered list of items:
   finding    a problem a review found, with no change ready to ship
-  fix        a prepared change that needs nothing from you right now
-  approval   a fix that waits for your OK
+  fix        a prepared change: ready to ship, in an open pull request, or merged with
+             the marketplace update left
 
 Commands:
   improve                       List the items, what is running, and any warnings.

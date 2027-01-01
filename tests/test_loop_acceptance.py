@@ -632,11 +632,12 @@ class HookStartTests(LoopCommandTestCase):
     def test_given_listed_items_when_a_session_starts_then_each_label_that_needs_the_user_is_counted(self):
         run_improve = " - run `improve` to see them"
         cases = {
-            "one approval": ({"approval": 1}, "1 fix needs your OK"),
-            "approvals": ({"approval": 2}, "2 fixes need your OK"),
+            # `approval` is what an earlier version's status.json calls a fix that waits.
+            "one approval": ({"approval": 1}, "1 fix ready to ship"),
+            "approvals": ({"approval": 3}, "3 fixes ready to ship"),
             "one finding": ({"finding": 1}, "1 finding"),
             "findings": ({"finding": 3}, "3 findings"),
-            "all labels": ({"fix": 4, "finding": 2, "approval": 1}, "1 fix needs your OK, 2 findings"),
+            "all labels": ({"fix": 4, "finding": 2, "approval": 1}, "1 fix ready to ship, 2 findings"),
         }
         self.enable_loop()
         for label, (counts, expected) in cases.items():
@@ -649,6 +650,23 @@ class HookStartTests(LoopCommandTestCase):
 
                 # Then
                 self.assertMessage(result, f"Improvement loop: {expected}{run_improve}")
+
+    def test_given_waiting_fixes_when_a_session_starts_then_ready_ones_and_pull_requests_count_apart(self):
+        self.enable_loop()
+        for count, expected in ((1, "1 fix ready to ship"), (3, "3 fixes ready to ship")):
+            with self.subTest(ready=count):
+                # Given that many ready fixes and one with an open pull request
+                items = status_items(fix=count + 1)
+                for number, item in enumerate(items):
+                    item.update(state="waiting", reason="ready-to-ship" if number else "pull-request-open")
+                write_status(self.sandbox, status_document(items))
+
+                # When
+                result = self.start_session()
+
+                # Then
+                self.assertMessage(result, f"Improvement loop: {expected}, 1 pull request open - "
+                                           "run `improve` to see them")
 
     def test_given_nothing_that_needs_the_user_when_a_session_starts_then_nothing_is_printed(self):
         self.enable_loop()
@@ -2544,8 +2562,8 @@ class ImproveListingTests(ImproveTestCase):
         # Then
         self.assertSucceeded(result)
         expected = {
-            BRANCH: ("approval", "waiting: ready to ship"), privacy: ("finding", "blocked: contains private text"),
-            guard: ("approval", "waiting: ready to ship"),
+            BRANCH: ("fix", "waiting: ready to ship"), privacy: ("finding", "blocked: contains private text"),
+            guard: ("fix", "waiting: ready to ship"),
         }
         items = self.stored_items().values()
         self.assertEqual({item["change"]["branch"] for item in items}, set(expected))
@@ -2593,7 +2611,7 @@ class ImproveListingTests(ImproveTestCase):
         self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
         self.assertSucceeded(listed)
         self.assertEqual([row[:2] for row in listed_rows(listed.stdout).values()],
-                         [["approval", "waiting: ready to ship"]])
+                         [["fix", "waiting: ready to ship"]])
 
 
 class ItemCommandTestCase(ImproveTestCase):
@@ -2869,7 +2887,7 @@ class ImproveShowTests(ItemCommandTestCase):
         # Then
         self.assertSucceeded(result)
         output = result.stdout
-        self.assertTrue(output.startswith("#1 approval - waiting: ready to ship"), output)
+        self.assertTrue(output.startswith("#1 fix - waiting: ready to ship"), output)
         before_diff, _, diff = output.partition("diff --git")
         self.assertIn("seen in 2 sessions", before_diff.splitlines())
         for expected in (self.HOOK, PLUGIN, "skills/x/SKILL.md", "api", "2026-12-20", "web", "2026-12-21",
@@ -3133,7 +3151,7 @@ class ImproveShowTests(ItemCommandTestCase):
 
         # Then
         self.assertSucceeded(first)
-        self.assertTrue(first.stdout.startswith("#1 approval - waiting: ready to ship"), first.stdout)
+        self.assertTrue(first.stdout.startswith("#1 fix - waiting: ready to ship"), first.stdout)
         stored = self.stored_items()[1]
         self.assertEqual({**stored, "updated": None}, {**checked, "updated": None})
         self.assertSucceeded(second)
@@ -5320,8 +5338,8 @@ prepares tested, reviewed fixes.
 
 Everything that needs you is one numbered list of items:
   finding    a problem a review found, with no change ready to ship
-  fix        a prepared change that needs nothing from you right now
-  approval   a fix that waits for your OK
+  fix        a prepared change: ready to ship, in an open pull request, or merged with
+             the marketplace update left
 
 Commands:
   improve                       List the items, what is running, and any warnings.
@@ -5855,7 +5873,7 @@ class ImproveTrustBoundaryTests(ImproveTestCase):
         listed = self.improve(**logging)
         self.assertSucceeded(listed)
         self.assertEqual([row[:2] for row in listed_rows(listed.stdout).values()],
-                         [["approval", "waiting: ready to ship"]])
+                         [["fix", "waiting: ready to ship"]])
         self.assertEqual(sorted(path.name for path in markers.iterdir()), [], "after the listing")
         shown = self.improve("show", "1", **logging)
         self.assertSucceeded(shown)
@@ -6410,13 +6428,13 @@ class GuideItemTests(unittest.TestCase):
         for command in (r"`improve show\b", r"`improve dismiss\b", r"`improve --json`"):
             with self.subTest(command=command):
                 self.assertRegex(self.guide, command)
-        self.assertRegex(self.guide, r"(?m)^\s*#\d+\s{2,}(finding|fix|approval|question)\s{2,}\w+",
+        self.assertRegex(self.guide, r"(?m)^\s*#\d+\s{2,}(finding|fix|question)\s{2,}\w+",
                          "the guide shows no listing with a numbered item")
 
     def test_given_the_guide_when_read_then_each_state_is_named_with_its_label(self):
         lines = self.guide.splitlines()
         for state, label in (("open", "finding"), ("blocked", "finding"),
-                             ("waiting", "approval"), ("merged", "fix")):
+                             ("waiting", "fix"), ("merged", "fix")):
             with self.subTest(state=state):
                 self.assertTrue([line for line in lines if re.search(rf"`{state}\b", line)
                                  and re.search(rf"(?i)\b{label}s?\b", line)], f"no line gives {state} its label")

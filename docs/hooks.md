@@ -22,7 +22,7 @@ A reminder grants no authority. It is limited to 768 characters. If the installe
 
 At the start of a session, the improvement loop's `SessionStart` hook prints one line when something needs you. The line can report:
 
-- fixes waiting for your approval, findings and expired findings
+- fixes ready to ship, open pull requests, findings and expired findings
 - sessions waiting for a review or that couldn't be read
 - failed runs, and repositories that were skipped or couldn't be read
 - automatic reviews that are paused, or that need the timer after an upgrade

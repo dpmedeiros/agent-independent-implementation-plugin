@@ -63,10 +63,10 @@ class PaneDataTests(ItemCommandTestCase):
 
         # Then number, label, state, repo and date, and what tells a ready fix from the other rows
         shown = ("label", "state", "reason", "repo")
-        self.assertEqual([rows[ready][name] for name in shown], ["approval", "waiting", "ready-to-ship",
+        self.assertEqual([rows[ready][name] for name in shown], ["fix", "waiting", "ready-to-ship",
                                                                  PLUGIN])
         self.assertRegex(rows[ready]["date"], r"^\d{4}-\d{2}-\d{2}$")
-        self.assertEqual([rows[50][name] for name in shown], ["approval", "waiting", "pull-request-open",
+        self.assertEqual([rows[50][name] for name in shown], ["fix", "waiting", "pull-request-open",
                                                               PLUGIN])
         self.assertEqual([rows[51][name] for name in shown], ["finding", "open", None, PLUGIN])
         self.assertEqual(rows[51]["date"], "2026-12-20")
@@ -113,7 +113,7 @@ class PaneDataTests(ItemCommandTestCase):
             self.assertNotIn(fragment, text)
 
     def test_given_each_label_when_the_hook_counts_them_then_the_json_gives_the_same_counts(self):
-        # Given two approvals, two findings, one with an old item's question, and expired findings
+        # Given two open pull requests, two findings, one with an old item's question, and expired findings
         self.write_items(open_pull_request_item(1, PULL_REQUEST_URL), open_pull_request_item(2, PULL_REQUEST_URL),
                          item_document(3), item_document(4, question=review_question()))
         self.add_to_state(expired=[{"date": datetime.now(timezone.utc).date().isoformat(), "count": 3}])
@@ -124,9 +124,9 @@ class PaneDataTests(ItemCommandTestCase):
 
         # Then
         labels = [row["label"] for row in data["items"]]
-        self.assertEqual([labels.count(name) for name in ("approval", "finding")], [2, 2])
+        self.assertEqual([labels.count(name) for name in ("fix", "finding")], [2, 2])
         self.assertEqual(data["expired"], 3)
-        self.assertIn("2 fixes need your OK, 2 findings, 3 findings expired",
+        self.assertIn("2 pull requests open, 2 findings, 3 findings expired",
                       json.loads(hook.stdout)["systemMessage"])
 
     def test_given_pause_and_resume_as_the_pane_runs_them_when_listed_then_paused_follows(self):
@@ -174,6 +174,9 @@ class PaneFilesTests(unittest.TestCase):
             for pattern in patterns:
                 with self.subTest(file=name, pattern=pattern):
                     self.assertNotRegex(text, pattern)
+
+    def test_given_the_reduced_design_when_the_mod_is_read_then_it_asks_for_no_ok(self):
+        self.assertNowhere([r"your OK"])
 
     def test_given_the_plugin_when_claude_code_loads_it_then_one_module_under_hooks_mod_and_none_for_codex(self):
         modules = json.loads((PLUGIN_ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8")).get("modules")

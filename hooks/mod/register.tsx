@@ -7,8 +7,14 @@ const PANE = "improvement-loop"
 const TITLE = "Improvement loop"
 const NOT_INSTALLED = "The improvement loop isn't installed."
 const MAX_ROWS = 100 // A tree past the engine's limits draws nothing.
-const LABELS = ["approval", "finding", "fix"]
+const LABELS = ["finding", "fix"]
 const STATES = ["open", "waiting", "blocked", "merged"]
+// The reasons a listed item can have, worded as `improve` prints them.
+const REASONS = new Map([
+  ["ready-to-ship", "ready to ship"], ["pull-request-open", "pull request open"], ["privacy", "contains private text"],
+  ["ci-config", "changes CI or git configuration"], ["too-large", "too large to check"],
+  ["marketplace-not-updated", "merged; marketplace not updated"],
+])
 const NAME = /^[A-Za-z0-9._-]{1,100}$/
 const PLUGIN_ID = /^[A-Za-z0-9._-]{1,100}@[A-Za-z0-9._-]{1,100}$/
 const DATE = /^\d{4}-\d{2}-\d{2}$/
@@ -23,9 +29,12 @@ const plural = (number: number, one: string, many: string) => (number ? [`${numb
 // The counts the SessionStart hook prints, from the same fields.
 function counts(data: any, items: any[]) {
   const labelled = (label: string) => items.filter(item => item.label === label).length
+  const waiting = items.filter(item => item.label === "fix" && item.state === "waiting")
+  const open = waiting.filter(item => item.reason === REASONS.get("pull-request-open")).length
   const warnings = data.warnings ?? {}
   const parts = [
-    ...plural(labelled("approval"), "fix needs your OK", "fixes need your OK"),
+    ...plural(waiting.length - open, "fix ready to ship", "fixes ready to ship"),
+    ...plural(open, "pull request open", "pull requests open"),
     ...plural(labelled("finding"), "finding", "findings"),
     ...plural(count(data.expired), "finding expired", "findings expired"),
     ...plural(count(warnings.failed_runs), "failed run", "failed runs"),
@@ -52,10 +61,12 @@ function parse(text: string, started: number) {
     return null
   }
   const items = list(data.items)
+    // An earlier version's `improve` labels a waiting fix `approval`.
+    .map(item => (item.label === "approval" ? { ...item, label: "fix" } : item))
     .filter(item => count(item.id) && LABELS.includes(item.label) && STATES.includes(item.state))
     .map(item => ({
       id: item.id as number, label: item.label as string, state: item.state as string,
-      repo: matching(NAME, item.repo), date: matching(DATE, item.date), ready: item.reason === "ready-to-ship",
+      repo: matching(NAME, item.repo), date: matching(DATE, item.date), reason: REASONS.get(item.reason) ?? null,
       number: count(item.pr?.number), url: matching(HTTPS, item.pr?.url),
     }))
   const upgrades = list(data.upgrades)
@@ -188,10 +199,14 @@ export const register: Register = on => {
         <Text>{view.counts}</Text>
         {view.upgrades.slice(0, MAX_ROWS).map(line => <Text>{line}</Text>)}
         {view.items.slice(0, MAX_ROWS).map(item => (
-          <Box gap={1} flexWrap="wrap">
-            <Text>{[`#${item.id}`, item.label, item.state, item.repo, item.date].filter(Boolean).join("  ")}</Text>
-            {item.url ? <Link href={item.url}>{`pull request #${item.number}`}</Link> : null}
-            {item.ready ? <Text>{`improve show ${item.id}`}</Text> : null}
+          <Box flexDirection="column">
+            <Box columnGap={1} flexWrap="wrap">
+              <Text>{[`#${item.id}`, item.label, item.reason ? `${item.state}: ${item.reason}` : item.state,
+                item.repo, item.date].filter(Boolean).join("  ")}</Text>
+              {item.url ? <Link href={item.url}>{`pull request #${item.number}`}</Link> : null}
+            </Box>
+            {item.reason === REASONS.get("ready-to-ship")
+              ? <Box paddingLeft={4}><Text>{`improve show ${item.id}`}</Text></Box> : null}
           </Box>
         ))}
         {view.items.length > MAX_ROWS
