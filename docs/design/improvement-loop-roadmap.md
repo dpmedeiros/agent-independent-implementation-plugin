@@ -134,8 +134,8 @@ The maintainer decided on 2026-12-25 to deliver every release above first. Only 
 1. **Skill re-checks, in the first release after 8.** When models change, test whether each enabled skill or plugin still
    helps, and recommend keeping, changing or retiring it. A skill can have versions for different models.
 2. **Autonomous delivery, in a later release.** Agents resolve review findings and merge without a person, where the
-   user chose that. Changes to hooks, permissions and settings need a separate opt-in. Release 5 keeps its current
-   rules (O6, O9, D11). Still open: what must pass before a merge in a repo that has no CI.
+   user chose that. Changes to hooks, permissions and settings need a separate opt-in. Its merge half is row 9 of
+   the table above. Still open: what must pass before a merge in a repo that has no CI.
 3. **A test command for each repo (proposed on 2026-12-31, not decided).** Ship and fix runs find only Python's
    `unittest` tests under `tests/`. A setting in `config.toml` would let a repo in another language name its own command.
    To settle in its design: who may set it, how its tools and packages reach the sandbox, which has no network, and
