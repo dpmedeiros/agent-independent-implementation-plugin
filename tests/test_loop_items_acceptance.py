@@ -420,7 +420,7 @@ class MigrationTests(ItemsTestCase):
         self.assertEqual(set(listed), {1, 2})
         self.assertEqual({item["head"] for item in listed.values()}, {first, second})
         for item in listed.values():
-            self.assertItem(item, label="approval", state="waiting", reason="ready-to-ship", repo=PLUGIN, sessions=[],
+            self.assertItem(item, label="fix", state="waiting", reason="ready-to-ship", repo=PLUGIN, sessions=[],
                             project=PLUGIN, date="2026-03-04", pr=None, protected=False)
         self.assertEqual((self.stored_state()["schema"], self.stored_state()["next_id"]), (1, 3))
 
@@ -488,7 +488,7 @@ class MigrationTests(ItemsTestCase):
         self.prepared_branch(files=AGENT_CHANGE)
 
         # When / Then
-        self.assertItem(self.only_listed_item(), label="approval", state="waiting", reason="ready-to-ship",
+        self.assertItem(self.only_listed_item(), label="fix", state="waiting", reason="ready-to-ship",
                         protected=True)
         self.assertIn("agents/helper.md", self.improve("show", "1").stdout)
 
@@ -559,7 +559,7 @@ class ReconciliationTests(ItemsTestCase):
         new = fixtures.add_branch_commit(self.sandbox, self.clone, BRANCH, AGENT_CHANGE)
 
         # When / Then
-        self.assertItem(self.only_listed_item(), id=1, head=new, label="approval", state="waiting",
+        self.assertItem(self.only_listed_item(), id=1, head=new, label="fix", state="waiting",
                         reason="ready-to-ship", protected=True)
         self.assertItem(self.item(1)["change"]["check"], sha=new)
 
@@ -631,7 +631,7 @@ class ReconciliationTests(ItemsTestCase):
 
         # Then
         self.assertEqual(self.item(1), before)
-        self.assertItem(listed[2], label="approval", state="waiting", reason="ready-to-ship", head=head, sessions=[])
+        self.assertItem(listed[2], label="fix", state="waiting", reason="ready-to-ship", head=head, sessions=[])
 
     def test_given_an_open_item_that_names_a_change_when_its_ref_goes_then_the_change_is_cleared(self):
         """R1-2: the state ship leaves when it records a closed pull request before its cleanup."""
@@ -841,7 +841,7 @@ class ImportTests(ReviewTestCase):
         self.assertItem(item["change"], branch=BRANCH, head=head, tests={"ran": None, "result": "42 passed"})
         self.assertItem(item["change"]["check"], sha=head)
         self.assertNoStagingRefs()
-        self.assertItem(self.only_listed_item(), id=1, label="approval", sessions=[EARLIER_SESSION])
+        self.assertItem(self.only_listed_item(), id=1, label="fix", sessions=[EARLIER_SESSION])
 
     def test_given_a_note_without_findings_when_reviewed_then_it_still_makes_one_item(self):
         """No review keeps a branch (K37)."""
@@ -2149,7 +2149,7 @@ class BriefTests(ReviewTestCase):
 
     def test_given_hostile_text_in_a_diagnosis_when_shown_then_no_control_is_printed_and_no_line_is_forged(self):
         # Given
-        forged = ["fix: prepared", "change: another", "more: improve show 9", "#9 approval - waiting"]
+        forged = ["fix: prepared", "change: another", "more: improve show 9", "#9 fix - waiting"]
         text = "\n".join(["Plain words.", *forged, "\x1b[2J\x9b31m\u202eend"])
         self.review(S1, self.noted(self.found(
             text, source=f"docs/a.md\n{forged[0]}\x1b\u202e", files=["/opt/\u202ex\u2028y\x9b.md"],
@@ -2492,7 +2492,7 @@ class ShipOutcomeTests(ItemsTestCase):
         self.assertSucceeded(self.improve("ship"))
 
         # Then
-        self.assertItem(self.only_listed_item(), label="approval", state="waiting", reason="pull-request-open",
+        self.assertItem(self.only_listed_item(), label="fix", state="waiting", reason="pull-request-open",
                         protected=True, pr={"number": 1})
         self.assertItem(self.item(1)["pr"], number=1, url=self.pull_request()["url"], state="OPEN")
 

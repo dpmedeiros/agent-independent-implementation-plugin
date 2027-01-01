@@ -153,13 +153,11 @@ def days_since(stamp: object) -> int | None:
 
 
 def label(item: dict) -> str:
-    """Return `finding`, `fix` or `approval` for an item, as the table of the design's 6.7 says."""
+    """Return `finding` or `fix` for an item: a `fix` is a change that waits to ship or has merged."""
     state = item.get("state")
     if not item.get("change"):
         return "finding"
-    if state == "waiting":
-        return "approval"
-    return "fix" if state in FIX_STATES else "finding"
+    return "fix" if state == "waiting" or state in FIX_STATES else "finding"
 
 
 def is_listed(item: dict) -> bool:

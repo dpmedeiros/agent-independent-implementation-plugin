@@ -174,7 +174,7 @@ class FailedApplicationTests(RecoveryTestCase):
 
         # Then
         self.assertEqual(self.quarantined(), {self.ref(new): self.committed(new)})
-        self.assertItem(self.only_listed_item(), id=1, label="approval", state="waiting", head=self.committed(new))
+        self.assertItem(self.only_listed_item(), id=1, label="fix", state="waiting", head=self.committed(new))
 
     def assertFailedOnce(self):
         """Session s1 has its note, which says why it wasn't applied, and nothing of the note reached item 1."""
@@ -240,7 +240,7 @@ class FailedApplicationTests(RecoveryTestCase):
         self.assertNoStagingRefs()
         self.assertEqual(set(listed), {1, 2})
         self.assertItem(listed[1], label="finding", state="open", head=None, sessions=[EARLIER_SESSION])
-        self.assertItem(listed[2], label="approval", state="waiting", head=head, sessions=[])
+        self.assertItem(listed[2], label="fix", state="waiting", head=head, sessions=[])
         self.assertEqual(self.item(2)["summary"], FOUND_OUTSIDE)
         self.assertNotKept()
 
@@ -986,7 +986,7 @@ class RestoredRefTests(RecoveryTestCase):
         # Then
         self.assertItem(gone, state="done", reason="gone")
         self.assertEqual(set(listed), {2})
-        self.assertItem(listed[2], label="approval", state="waiting", reason="ready-to-ship", head=head)
+        self.assertItem(listed[2], label="fix", state="waiting", reason="ready-to-ship", head=head)
         self.assertEqual(self.item(1), gone)
 
     def test_given_a_shipped_fix_when_its_ref_comes_back_at_the_same_commit_then_no_item_is_made(self):
@@ -1476,7 +1476,7 @@ class SessionStartTests(RecoveryTestCase):
         # Then
         self.assertSucceeded(result)
         message = json.loads(result.stdout or "{}").get("systemMessage", "")
-        self.assertIn("Improvement loop: 1 fix needs your OK, 1 finding - run `improve` to see them", message)
+        self.assertIn("Improvement loop: 1 fix ready to ship, 1 finding - run `improve` to see them", message)
         self.assertIn("1 loop run(s) failed", message)
 
     def message_for(self, document):

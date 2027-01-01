@@ -809,14 +809,14 @@ class LabelTests(unittest.TestCase):
             ("open, change not cleared yet", make_item("open", change=True), "finding"),
             ("blocked change", make_item("blocked", change=True), "finding"),
             ("merged", make_item("merged", change=True), "fix"),
-            ("waiting", make_item("waiting", change=True), "approval"),
+            ("waiting", make_item("waiting", change=True), "fix"),
         ))
 
     def test_given_an_old_items_stored_question_when_labeled_then_its_state_and_change_decide(self):
         asked = review_question(answered=False)
         self.assert_labels((
             ("open", make_item("open", question=asked), "finding"),
-            ("waiting change", make_item("waiting", change=True, question=asked), "approval"),
+            ("waiting change", make_item("waiting", change=True, question=asked), "fix"),
             ("blocked change", make_item("blocked", change=True, question=asked), "finding"),
         ))
 
