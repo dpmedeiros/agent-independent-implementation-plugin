@@ -35,7 +35,7 @@ instruction files, and assigns each to a separate agent.
 | Release 5 | **Design passed** in round 5, at `c90236d`. Not built |
 | Release 6 | **Design approved by the maintainer** (O102), at `caafebf`. No reviewer has read its last corrections, so the build's reviewers check them. Not built |
 | Release 7 | **Design passed** in round 4, at `c20a946`. Not built |
-| Release 8 | Never reviewed. A designer was bringing it up to date when this was written. See [Release 8](#release-8-what-is-left) |
+| Release 8 | Draft up to date; **ready for its first design review**. See [Release 8](#release-8-what-is-left) |
 
 Don't edit the designs of 5, 6 and 7 before their builds. Their reviewers' optional notes are under [notes for the
 builds](#notes-for-the-builds).
@@ -80,18 +80,19 @@ after 500 seconds with one failure that nobody examined.
 
 ### Release 8: what is left
 
-The draft on the branch still lacks the designer's work in progress. Unless this section says it is done, brief a
-designer to edit only `improvement-loop-release-8.md`:
+The designer brought the draft up to date at `1451066`. It applies O101 and decisions 9 and 10, puts back the one
+replay of the `loop-next-release` case, and takes its rules and texts from the current designs of 5 to 7. That replay
+runs once, on the last part built, since the budget allows one per release.
 
-1. Remove every mechanism that no requirement or probe result needs, with what depends on it.
-2. Apply O101: remove V3, Q8-5 and the separate plugin for old versions. The documentation names the minimum Claude Code
-   version only if a probe ran on it or Claude Code's documentation says so, and else the version it was tried on.
-3. Keep the one read-only replay of the `loop-next-release` case, which the draft drops (about line 297). With G10's one
-   Discuss turn, it is the release's only paid run.
-4. Apply decisions 9 and 10 below, and check every rule, state, reason and printed text taken from releases 5 to 7
-   against their current text. R8-2 inherits N4's refusal when a diff can't be read.
+The designer asks the reviewer to look hardest at:
 
-Then its first design review, by a fresh Opus reviewer: full scope, antagonistic, at most four rounds without the
+- R8-4: whether `running` really goes stale, and whether `rewrite_status`, which calls `reconcile.apply`, may run after
+  commands.
+- Whether `improve show` cleans every untrusted field. The pane's own second cleaning was removed because of that.
+- R8-10's end states.
+- The label `state.label` gives a `blocked` fix: it is labelled a finding.
+
+Next is its first design review, by a fresh Opus reviewer: full scope, antagonistic, at most four rounds without the
 maintainer's yes. Apply the reduction review before sending findings back.
 
 ## Release 4.6's paid runs
