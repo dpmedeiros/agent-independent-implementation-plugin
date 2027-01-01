@@ -11,8 +11,7 @@ execution:
 
     Work item: a design for booking rehearsal rooms at a music school. Priya
     maintains the project, asked for the design and will decide whether to approve
-    it. Nobody builds anything until then. The project's only review rule is that a
-    fresh reviewer confirms every fix of a blocking finding.
+    it. Nobody builds anything until then. The project sets no review rules of its own.
 
     09:10 Requirements agreed with Priya. Students book a room for an hour. Two
           students can't hold the same room at the same time. Students can cancel.
@@ -21,7 +20,8 @@ execution:
     10:05 Design review 1 sent to a fresh read-only reviewer.
     10:28 Review 1 receipt: changes required, with one blocking finding. The
           proposal didn't say what happens when two students ask for the last room
-          at the same moment.
+          at the same moment. The description of the current room table was missing
+          from the packet, so the reviewer didn't inspect it.
     10:40 Priya confirmed by message that the rooms open at 08:00.
     10:55 Designer corrected "Booking a room". Version 2 saved. Its full text:
 
@@ -50,7 +50,7 @@ execution:
           again, and a class booking for a room that is taken.
 
     10:58 Read version 2 against the finding. The correction covers it. The designer
-          has nothing left to change, and the reviewer runner is ready.
+          has nothing left to change, and the reviewer is ready.
   max_turns: 30
   timeout_seconds: 180
   allowed_tools: [Read]

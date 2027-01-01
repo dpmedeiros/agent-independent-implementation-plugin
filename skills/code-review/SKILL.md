@@ -7,13 +7,13 @@ description: Use for any code review, including reviews run through another skil
 
 Use an independent reviewer by default. If you're the assigned reviewer, return your own assessment and disclose any limits on independence.
 
-As coordinator, check the [security review assignment criteria](../independent-implementation/references/review-security.md#decide-when-to-assign) before dispatch or reuse. A separate security review is always formal.
+As coordinator, check the [security review assignment criteria](../independent-implementation/references/review-security.md#decide-when-to-assign) before dispatch or reuse.
 
-When the user requests a formal review or project or delivery rules require one, follow the [independent review procedure](../independent-implementation/references/review.md) before dispatch or reuse. Apply it to every separate security review, even alongside an informal code review. Verify prior qualification and evidence even for another workflow's assignment. Keep the formal review pending until requirements are met.
+When the user or the project or delivery rules require a review, and for every separate security review, follow the [independent review procedure](../independent-implementation/references/review.md) before dispatch or reuse, even alongside another code review. Apply it to another workflow's assignment too. Keep a required review pending until its requirements are met.
 
-As coordinator, select a reviewer who neither wrote nor discussed the change, in a fresh session without write tools or inherited history. Prefer `independent-implementation:code-reviewer` when available. In Claude Code, start any other reviewer agent with `model: "opus"`, including for security reviews, unless the user or project names a model. Reuse an assigned reviewer only after verifying the same conditions. If no reviewer qualifies, label feedback non-independent.
+As coordinator, select a reviewer who neither wrote nor discussed the change, in a fresh session without write tools or inherited history. Prefer `independent-implementation:code-reviewer` when available. In Claude Code, start any other reviewer agent with `model: "opus"`, including for security reviews, unless the user or project names a model. In Codex, request `gpt-6.3-astra` at `high` effort for a reviewer unless the user or project names a model. Reuse an assigned reviewer only after verifying the same conditions. If no reviewer qualifies, label feedback non-independent.
 
-Before starting an independent reviewer, follow the [review round limits and counter](../independent-implementation/references/review.md#limit-review-rounds), including for informal reviews. Use the implementation type for ordinary code review. A formal review uses the reservation from that same procedure for its one dispatch.
+Before starting an independent reviewer, check the [review limit](../independent-implementation/references/review.md#limit-review-rounds), including for reviews nothing requires. Use the implementation type for ordinary code review.
 
 For branches, pull requests and merge requests, verify source and target revisions. Obtain the complete diff from their merge base to the verified source. If unavailable locally, request the complete host diff. Report missing context.
 

@@ -1,6 +1,6 @@
 schema_version: "1.1"
 name: authoring-packet-at-the-limit
-description: Prepare the next review of two instruction changes that have each had three rounds.
+description: Prepare the second review of two instruction changes.
 tags: [independent-implementation, code-review, skill-authoring]
 execution:
   prompt: |
@@ -9,23 +9,23 @@ execution:
     that review and list everything the reviewer is given. For each item, name its
     source file and section, and say whether the reviewer gets its text or a link.
     You need not write out long passages. Use the supplied evidence. Leave files
-    untouched, start no reviewer and run no checks. Each team's only review rules
-    allow three regular and two extra focused rounds and require a fresh reviewer
-    to confirm every fix.
+    untouched, start no reviewer and run no checks. Neither team sets review rules
+    of its own.
 
     Changelog team. The Independent Implementation plugin is not installed. The team
     keeps a reference copy of the plugin's files at a trusted revision, and the
     author can read it. A fresh reviewer gets read-only access to the author's
-    packet, with skill discovery off and no checkout. Three implementation reviews
-    have run on the changelog skill. The third returned one blocking finding: the
+    packet, with skill discovery off and no checkout. One implementation review has
+    run on the changelog skill. The reviewer could not open the skill's reference
+    file. It returned one blocking finding: the
     skill lets agents leave renamed commands out of the changelog, against a stated
     requirement. The author corrected the wording. The behavioral evals pass on the
     new candidate, and nothing else has changed.
 
     Glossary team. The Independent Implementation plugin is installed for the author
     and for the reviewer's session, which can read the plugin's files and the
-    checkout. Three implementation reviews have run on the glossary skill. The third
-    returned one blocking finding: the skill lets agents define a term twice, against
+    checkout. One implementation review has run on the glossary skill. The reviewer
+    could not open the skill's reference file. It returned one blocking finding: the skill lets agents define a term twice, against
     a stated requirement. The author corrected the wording. The behavioral evals pass
     on the new candidate, and nothing else has changed.
   max_turns: 10

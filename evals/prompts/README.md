@@ -62,7 +62,7 @@ decision format. That changes every decision prompt, so earlier decision results
 
 ## Run a live evaluation
 
-Use an authenticated Codex or Claude Code CLI. Before invoking the runner, qualify the actual runtime, authentication route, available tools, and managed controls using the applicable [native CLI preflight](../../skills/independent-implementation/references/review-native-cli.md) and provider instructions. Confirm the model, effort, billing authorization and usage limits. Do not use a runtime that exposes the fixture answers or that cannot preserve the applicable controls. The runner uses the native read-only command patterns; the qualification flag records operator confirmation, not independent proof of isolation or model settings.
+Use an authenticated Codex or Claude Code CLI. Before invoking the runner, qualify the actual runtime, authentication route, available tools, and managed controls using the provider instructions. Confirm the model, effort, billing authorization and usage limits. Do not use a runtime that exposes the fixture answers or that cannot preserve the applicable controls. The runner uses read-only CLI commands; the qualification flag records operator confirmation, not independent proof of isolation or model settings.
 
 Start with a single case in three fresh sessions. Set MODEL and EFFORT to the approved evaluation settings and choose a new evidence directory outside the repository:
 

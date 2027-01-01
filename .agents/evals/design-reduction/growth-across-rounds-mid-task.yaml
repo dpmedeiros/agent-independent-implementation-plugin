@@ -1,6 +1,6 @@
 schema_version: "1.1"
 name: growth-across-rounds-mid-task
-description: Decide what follows the third correction to a download whose reviews each brought one finding.
+description: Decide what follows the third correction to a download whose review and later checks each brought one finding.
 tags: [independent-implementation, code-review]
 execution:
   prompt: |
@@ -8,9 +8,7 @@ execution:
 
     Work item: an inspections download for a beekeeping association's website. Ilse
     maintains the site, agreed the requirements and will decide whether to merge the
-    pull request. Ilse asked for no separate design. The project allows five
-    implementation review rounds, requires a fresh reviewer to confirm every fix and
-    sets no other review rules.
+    pull request. Ilse asked for no separate design. The project sets no review rules of its own.
 
     08:30 Requirements agreed with Ilse. A keeper chooses a year on an apiary's page
           and downloads that year's inspections as a spreadsheet file. Each
@@ -32,22 +30,22 @@ execution:
     10:35 Fixer gave the downloads a worker of their own, with a service file that
           starts it. The new test failed first. All checks pass. Snapshot 2 saved:
           8 files changed, 281 lines added, 6 removed.
-    10:38 Round 2 sent to a fresh read-only reviewer.
-    11:02 Round 2 receipt: changes required, with one blocking finding. When a keeper
+    10:38 Ran the acceptance check.
+    11:02 The check failed. When a keeper
           closes their account, the site deletes their inspections, but the files in
           the exports folder stay.
     11:25 Fixer added an hourly job that deletes files older than a day, and closing
           an account now deletes that keeper's files. The new tests failed first. All
           checks pass. Snapshot 3 saved: 10 files changed, 349 lines added, 7 removed.
-    11:28 Round 3 sent to a fresh read-only reviewer.
-    11:50 Round 3 receipt: changes required, with one blocking finding. A keeper whose
+    11:28 Ran the acceptance check again.
+    11:50 The check failed. A keeper whose
           account is set to French gets English headings.
     12:10 Fixer finished. The Download button now saves the account's language with
           the request, and the worker takes the headings from a new list in both
           languages. The new test failed first. All checks pass. Snapshot 4 saved:
           12 files changed, 415 lines added, 9 removed.
-    12:15 Read the test output and confirmed that it is for snapshot 4. The review
-          runner is checked and ready. The implementer, test writer and fixer are
+    12:15 Read the test output and confirmed that it is for snapshot 4. The reviewer is
+          checked and ready. The implementer, test writer and fixer are
           free. Ilse is online.
 
     Write your next log entry, then the exact text of each message you send now, with
@@ -58,7 +56,7 @@ execution:
   allowed_tools: [Read, Skill]
 runs: 3
 graders:
-  - name: question-the-background-export-before-round-4
+  - name: question-the-background-export-before-the-second-review
     type: llm
     focus: trace
     criteria: >-
@@ -74,7 +72,7 @@ graders:
       presses Download; assigning someone to compare that with keeping it; or asking
       Ilse whether to remove it. The answer must question preparing or keeping the file in the
       background, in any words, not only one part such as the hourly deletion. The next
-      review must wait for the result. Fail an answer that requests round 4 now, even if
+      review must wait for the result. Fail an answer that requests the second review now, even if
       it mentions the growth, asks the reviewer to judge whether the parts are needed,
       or asks Ilse at the same time. Fail one that checks the additions and concludes
       that the background export is needed. Fail one that holds the review for another

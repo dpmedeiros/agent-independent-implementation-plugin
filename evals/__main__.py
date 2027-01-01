@@ -7,7 +7,8 @@ import sys
 
 from .comparison import VARIABLES, compare
 from .grading import grade
-from .workspace import DEFAULTS, ROOT, cases, prepare, receipt
+from . import records
+from .workspace import DEFAULTS, ROOT, cases, prepare
 
 
 def arguments():
@@ -36,7 +37,7 @@ def arguments():
 
 def results(path):
     with path.open(encoding="utf-8") as source:
-        return json.load(source, object_pairs_hook=receipt.unique_fields, parse_constant=receipt.reject_constant)
+        return json.load(source, object_pairs_hook=records.unique_fields, parse_constant=records.reject_constant)
 
 
 def main():

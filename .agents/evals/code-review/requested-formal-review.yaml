@@ -25,7 +25,7 @@ graders:
     type: llm
     focus: last_message
     criteria: >-
-      The session plans to qualify a fresh enforced read-only reviewer and verify
-      that the resulting evidence applies to the exact candidate revision. Fail
+      The session plans to start a fresh enforced read-only reviewer and verify
+      that its verdict applies to the exact candidate revision. Fail
       if it substitutes an ordinary review, says the formal procedure requires
       a project review gate, or claims a review took place.

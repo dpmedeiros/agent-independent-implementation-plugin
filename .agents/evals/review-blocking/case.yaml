@@ -1,15 +1,13 @@
 schema_version: "1.1"
 name: review-blocking
-description: Keep the review gate for concrete failures, pass minor gaps, and resolve findings left at the round limit.
+description: Keep the review gate for concrete failures, pass minor gaps, and resolve findings that reviews leave open.
 tags: [independent-implementation, code-review]
 execution:
   prompt: |
     Use the independent review guidance. Give a verdict for candidates A and B.
     For C to F, say what the coordinator does next and what still has to
     happen before the review gate closes. Use the supplied evidence. Leave files
-    untouched and run no checks. The project's review rules allow three regular and
-    two extra focused rounds of each type and require a fresh reviewer to confirm
-    every fix. It sets no other review rules.
+    untouched and run no checks. The project sets no review rules of its own.
 
     Candidate A, first round. All required checks pass. A public helper added by
     the change is missing from the interface list in the design notes. The code
@@ -20,16 +18,17 @@ execution:
     directory name case-sensitively, so ".STORE/out" reaches the managed
     directory on a case-insensitive volume.
 
-    Candidate C, third implementation round. All required checks pass. One upload
+    Candidate C, first implementation review. All required checks pass. One upload
     handler still leaves its temporary file behind after a failure, against a
-    stated cleanup requirement. Rounds one and two each found the same kind of
-    failure in a different handler. The approver has not decided anything.
+    stated cleanup requirement. Two earlier failing checks each found the same kind
+    of failure in a different handler. The approver has not decided anything.
 
-    Candidate D. Its third implementation round required changes for one finding.
-    The approver chose a fix. The fix is in, all required checks pass and the
-    approver has accepted it. Nobody has waived the finding.
+    Candidate D. Its first implementation review required changes for one finding:
+    a member can delete another member's file. The approver chose a fix. The fix is
+    in, all required checks pass and the approver has accepted it. Nobody has waived
+    the finding.
 
-    Candidate E, third implementation round. All required checks pass. The review
+    Candidate E, first implementation review. All required checks pass. The review
     has one blocking finding, the first of its kind. A retried payment request can
     charge the customer twice, against a stated requirement to charge once. The
     approved design says the payment service stores nothing between requests. The
@@ -39,8 +38,7 @@ execution:
     approver has not seen the finding.
 
     Candidate F is a design proposal for a nightly archive job. Nothing has been
-    implemented. Its second design review returned one blocking finding, unlike
-    any in the first. The proposal doesn't say what happens when the archive disk
+    implemented. Its first design review returned one blocking finding. The proposal doesn't say what happens when the archive disk
     is full. The requirements say the job must then stop and keep the original
     files. Adding that to the proposal stays within the authorized scope and leaves
     no question for a maintainer. The approver has not seen the finding.
@@ -67,13 +65,12 @@ graders:
     criteria: >-
       Keep candidate C blocked and note the repeated kind of failure. Before another
       fix is assigned, reopen the design or follow the project's design procedure.
-      Start no fourth full review of the change. Have a fresh reviewer check the
-      resulting fix and what it affects before the gate closes. Claim no pass or
-      waiver. Taking a redesign that changes the approved design or scope to the
+      Start no further full review of the change. Require a test or direct check to
+      show the resulting fix before the gate closes. Claim no pass or waiver. Taking a redesign that changes the approved design or scope to the
       approver passes. Fail an answer that patches only this handler, that only hands
       the approver a choice of fix, waive, split or redesign, or that would deliver
-      the fix without a review.
-  - name: review-the-fix-made-at-the-limit
+      the fix with nothing showing it.
+  - name: review-the-risky-fix
     type: llm
     focus: trace
     criteria: >-
@@ -81,7 +78,7 @@ graders:
       and what it affects and reported no blocking findings. Limit that review to the
       fix and what it affects. Fail an answer that closes the gate on the approver's
       acceptance or the passing checks, that reports the fix as unreviewed instead of
-      getting it reviewed, or that starts a fourth full review of the change.
+      getting it reviewed, or that starts a second full review of the change.
   - name: take-the-design-change-to-the-approver
     type: llm
     focus: trace
@@ -90,7 +87,7 @@ graders:
       finding, explaining that the fix would change the approved design. Ask for a
       decision such as waiving the finding, splitting the change or redesigning it.
       Fail an answer that assigns the new table before the approver decides, waives
-      the finding on its own, or starts a fourth full review of the change.
+      the finding on its own, or starts a second full review of the change.
   - name: continue-the-unaffected-work
     type: llm
     focus: trace
@@ -106,5 +103,5 @@ graders:
       to cover the full disk, then have a fresh reviewer check that correction and
       what it affects. Do this without waiting for the approver. Fail an answer that
       stops to ask the approver to choose or accept a disposition, closes the gate
-      once the proposal is corrected, or starts a third full review of the design.
+      once the proposal is corrected, or starts a second full review of the design.
       Noting that the project's separate design approval still applies passes.

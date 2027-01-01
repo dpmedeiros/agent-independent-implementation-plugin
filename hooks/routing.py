@@ -14,7 +14,7 @@ def route(event):
         if event.get("expansion_type") == "slash_command" and event.get("command_name") in REVIEW_COMMANDS:
             return "code-review", (
                 "Use an independent reviewer by default. If already assigned, return your own assessment. "
-                "Keep the requested format and leave formal verification pending without required evidence."
+                "Keep the requested format and keep a required review pending until its requirements are met."
             )
     return None
 

@@ -25,7 +25,7 @@ As coordinator, when a check, job or running system fails unexpectedly and the c
 
 The engineering coordinator sequences separate agents in distinct contexts for test writing, production work and subsequent fixes. Use the [handoff and model guidance](references/engineering-roles.md#prepare-a-handoff) before dispatch. Assigned agents perform only their role and return revision-bound evidence to the coordinator. Before relying on a handoff, compare the actual changes with the assigned scope and [verify protected inputs](references/acceptance-testing.md). Reconcile unexpected changes with their owner and rerun affected checks.
 
-Before briefing a designer, and before sending back several blocking findings or a repeated kind of finding from any review, load `design-walkthrough:architectural-reduction-review` if it is available. Name the assumption or mechanism the findings share, and compare removing it with fixing each one. If they share none, assign the fixes.
+Before briefing a designer, and before sending back several blocking findings or a repeated kind of finding from any review, load `design-walkthrough:architectural-reduction-review` if it is available. Name the assumption or mechanism the findings share, and compare removing it with fixing each one. If they share none, assign the fixes unless the [review limit](references/review.md#limit-review-rounds) stops the work.
 
 For the user-facing handoff, lead with what changed or the blocker. State what the owner can do and which decisions they hold. Label hypothetical or simulated cases before the details and identify what was observed on the actual revision. Record that revision, checks, findings and gaps in the project's handoff channel.
 

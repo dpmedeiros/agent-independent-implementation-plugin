@@ -36,34 +36,18 @@ Writers and reviewers on both hosts start with [Code Style](guides/independent-i
 
 ### How many review rounds can a change take?
 
-Each review type has its own limit. A change gets one review, and a second only for risk. A fixed blocker closes when a test or a direct check shows the fix. A fresh reviewer must confirm a rejected or split-off blocker, and any fix where the blocker or the fix touches security, data loss or corruption, publishing, credentials, permissions, hooks or settings, or input from outside.
+A change gets at most two reviews of each type: one of the whole candidate, and a second only for risk that covers the corrections, their effects and known gaps, including work added since. A fixed blocker closes when a test or a direct check shows the fix. A fresh reviewer must confirm a rejected or split-off blocker, and any fix where the blocker or the fix touches security, data loss or corruption, publishing, credentials, permissions, hooks or settings, or input from outside.
 
-| Review type | What the reviewer checks | Regular rounds | Extra focused rounds | Maximum automatic rounds |
-| --- | --- | ---: | ---: | ---: |
-| [Antagonistic design](skills/independent-implementation/references/review-design.md) | Can a realistic sequence of events break a design assumption? Would the planned tests catch it? | 1 | 1 | **2** |
-| [Implementation](skills/independent-implementation/references/review-implementation.md) | Does one change meet its requirements, and do its tests cover the affected behavior? | 1 | 1 | **2** |
-| [Integration](skills/independent-implementation/references/review-integration.md) | Do separately developed changes work together, and do the tests cover their interactions? | 1 | 1 | **2** |
-| [Security](skills/independent-implementation/references/review-security.md) | Can authorized users still act while unauthorized requests cause no protected action or disclosure? | 1 | 1 | **2** |
+| Review type | What the reviewer checks |
+| --- | --- |
+| [Antagonistic design](skills/independent-implementation/references/review-design.md) | Can a realistic sequence of events break a design assumption? Would the planned tests catch it? |
+| [Implementation](skills/independent-implementation/references/review-implementation.md) | Does one change meet its requirements, and do its tests cover the affected behavior? |
+| [Integration](skills/independent-implementation/references/review-integration.md) | Do separately developed changes work together, and do the tests cover their interactions? |
+| [Security](skills/independent-implementation/references/review-security.md) | Can authorized users still act while unauthorized requests cause no protected action or disclosure? |
 
 A separate security review applies when you request it, your project requires it or a change materially affects protections, trust boundaries or exposure to untrusted input. An ordinary review can’t clear that requirement.
 
-After the first round, a fresh reviewer checks only corrections, their effects and known gaps in earlier coverage. **At the maximum, automatic reviews stop.** If blockers or evidence gaps remain, the coordinator keeps the review open and brings them to you for a decision.
-
-#### How the counter handles interruptions
-
-Suppose a session disconnects just after asking for a review. The next session needs to know whether the reviewer started before it can safely try again. The [review counter](skills/independent-implementation/references/review-counter.md) reserves one slot before dispatch. A second coordinator using the same database, work ID and review type can’t reserve another slot while the first request is unresolved.
-
-Each confirmed start counts once, even if the reviewer times out. A duplicate receipt or a clarification adds nothing. If the host confirms the request never started and can no longer start, the coordinator releases the slot without using a round. Uncertain requests stay on hold.
-
-The counter uses Python’s built-in SQLite support. Keep the same private local database across revisions and session handoffs. It coordinates callers that use it. It can’t detect reviews launched outside the procedure or coordinate separate copies of the database.
-
-#### Override the defaults
-
-You can use the defaults without adding review counts to `AGENTS.md` or `CLAUDE.md`. Set any overrides in personal or project instructions before the first review. For example, to allow three implementation rounds, add this rule.
-
-> For implementation review, allow one regular round and two additional focused rounds. Keep the other review types at their defaults.
-
-You can change either allowance independently. Set extra focused rounds to zero to stop at the regular limit. See [how the coordinator counts rounds](skills/independent-implementation/references/review.md#limit-review-rounds).
+**When no review is left, or the second still returns blockers, the coordinator stops** and brings them to you for a decision. To set a different maximum, say so in your personal or project instructions. See [the review limit](skills/independent-implementation/references/review.md#limit-review-rounds).
 
 ## Use the engineering roles
 
@@ -87,7 +71,7 @@ You can also [choose a model for a role](skills/setup-engineering-roles/SKILL.md
 
 ## More tools
 
-- [Code Review](skills/code-review/SKILL.md) uses a fresh read-only reviewer by default, including when another skill requests a review. If the host can't provide one, the report says so. You can ask for a [formal independent review](skills/independent-implementation/references/review.md) to verify the session and the evidence for the exact revision. [Review Sources](skills/review-sources/SKILL.md) covers source selection.
+- [Code Review](skills/code-review/SKILL.md) uses a fresh read-only reviewer by default, including when another skill requests a review. If the host can't provide one, the report says so. You can require an [independent review](skills/independent-implementation/references/review.md), which checks the verdict against the exact revision. [Review Sources](skills/review-sources/SKILL.md) covers source selection.
 - [Skill Authoring](skills/skill-authoring/SKILL.md) covers changes to skills, prompts, and hooks.
 - [Inspect Java Dependencies](skills/inspect-java-dependencies/SKILL.md) locates the source for the exact dependency version.
 - [Implementation Post-mortem](skills/implementation-post-mortem/SKILL.md) diagnoses what went wrong, identifies who owns the fix and recommends where to make it. The session diagnoses itself by default, and you can ask for a separate agent instead. If a long session has been idle long enough for its prompt cache to expire (about an hour), start a fresh session on the same machine and give the skill the old session’s ID. Reopening the old session reloads its whole context first.
