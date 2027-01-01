@@ -8,7 +8,7 @@ The loop is off until you install it. It works with Claude Code only, on macOS, 
 
 - **Get started:** [Quick start](#quick-start), [From a session to a shipped fix](#from-a-session-to-a-shipped-fix), [Requirements](#requirements), [platforms](#platforms), [limits today](#limits-today) and [Install](#install)
 - **Day to day:** [The `improve` command](#the-improve-command): [list](#improve), [items and their states](#items-and-their-states), [show](#improve-show-id), [fix](#improve-fix-id), [what a review records](#what-a-review-records-the-brief-files-and-the-issues-file), [suggestions](#suggestions-outside-your-repos), [dismiss](#improve-dismiss-id-reason), [clear](#improve-clear-id-and-improve-clear---all), [what the loop deletes](#what-the-loop-deletes), [repos](#improve-repos), [entries without git or an `origin`](#entries-without-git-or-an-origin), [review](#improve-review), [review --dry-run](#improve-review---dry-run), [report](#improve-report), [pause and resume](#improve-pause-and-improve-resume), [the timer](#improve-timer-on-and-improve-timer-off), [--json](#improve---json), [help](#improve---help), [ship](#improve-ship) and [reviewing a branch first](#review-a-branch-before-you-ship-it); [findings without a prepared fix](#findings-without-a-prepared-fix); [what you can change](#what-you-can-turn-on-off-or-change) and [environment variables](#environment-variables)
-- **What it does:** [When reviews start](#when-reviews-start), [token use and the time limit](#token-use-and-the-time-limit), [what a review may read, write and never do](#what-a-review-may-read-write-and-never-do), [where the loop keeps things](#where-the-loop-keeps-things) and [hidden refs](#hidden-refs-that-hold-prepared-fixes)
+- **What it does:** [When reviews start](#when-reviews-start), [the pane](#the-pane), [token use and the time limit](#token-use-and-the-time-limit), [what a review may read, write and never do](#what-a-review-may-read-write-and-never-do), [where the loop keeps things](#where-the-loop-keeps-things) and [hidden refs](#hidden-refs-that-hold-prepared-fixes)
 - **Safety and trouble:** [Security limits and known risks](#security-limits-and-known-risks), [Troubleshooting](#troubleshooting), [Upgrade from 0.4.1](#upgrade-from-041), [Roll back](#roll-back) and [Uninstall](#uninstall)
 
 ## Quick start
@@ -900,7 +900,7 @@ With no timer installed it prints `No timer is installed.`, runs nothing and exi
 
 ### `improve --json`
 
-Prints the loop's summary as JSON, the same document `status.json` holds in the state directory, and works inside an agent session. It never holds text a review, a transcript or GitHub wrote: only numbers, codes, commit ids, times, paths and repo keys, and in `upgrades` the plugin ids and versions, which are stored only when each name and the version hold nothing but ASCII letters, digits, `.`, `_` and `-`, at most 100 characters.
+Prints the loop's summary as JSON, the same document `status.json` holds in the state directory, and works inside an agent session. It never holds text a review, a transcript or GitHub wrote, with one checked exception: a pull request's address, as `gh` printed it, passed on only as `https://github.com/<owner>/<name>/pull/<n>` with `<n>` the item's pull request number. The rest is only numbers, codes, commit ids, times, paths and repo keys, and in `upgrades` the plugin ids and versions, which are stored only when each name and the version hold nothing but ASCII letters, digits, `.`, `_` and `-`, at most 100 characters.
 
 | Field | Meaning |
 | --- | --- |
@@ -908,7 +908,7 @@ Prints the loop's summary as JSON, the same document `status.json` holds in the 
 | `generation` | Increases each time the content changes. |
 | `paused` | `true` while automatic reviews are paused. |
 | `running` | `null`, or the run that holds the lock: `what` is `review`, `fix`, `ship` or `cleanup`, `started_by` is `timer`, `user` or `session-end` (a review from a 0.4.1 worker), `started_at` is its start, and `repo` is `null`. |
-| `items` | The listed items. `label` and `state` are the words above. `reason` is a code such as `ready-to-ship`, not its text. `head` is the fix's commit, or `null`. `protected` says the fix changes a protected path, and is `null` until checked. `github_only` says the change touches this plugin's own loop files; it is true only in the repo whose default branch's manifest names this plugin. `via_agent` is `false` until later releases let an agent session send instructions. `sessions` are session ids, `project` and `date` those of the first one, and `pr` is `null` or `{"number": 41, "by_loop": true}`. |
+| `items` | The listed items. `label` and `state` are the words above. `reason` is a code such as `ready-to-ship`, not its text. `head` is the fix's commit, or `null`. `protected` says the fix changes a protected path, and is `null` until checked. `github_only` says the change touches this plugin's own loop files; it is true only in the repo whose default branch's manifest names this plugin. `via_agent` is `false` until later releases let an agent session send instructions. `sessions` are session ids, `project` and `date` those of the first one, and `pr` is `null` or `{"number": 41, "by_loop": true, "url": "https://github.com/you/repo/pull/41"}`; `url` is there only when the recorded address has that github.com form and ends with that number. |
 | `upgrades` | The plugins `improve ship` has [updated](#the-plugin-upgrade), one for each plugin id, as `{"plugin", "version", "improvements", "at"}`: the id, the version installed, how many fixes it delivered and when. |
 | `finished` | The sessions whose review ended in the last 7 days, with the numbers of the items they made or touched. A `failed` review isn't counted. |
 | `expired` | How many open findings [cleanup](#what-the-loop-deletes) deleted within the findings window, a whole number, `0` for none. Only counts still inside the window are added up. |
@@ -1181,6 +1181,24 @@ The hook doesn't run git or read a transcript. It reads `status.json`, which eve
 
 **Claude directory.** The installer writes `claude_dir`: its own `CLAUDE_CONFIG_DIR` when that is one absolute path with no control character (no line break, tab or escape), else an empty line, which means `~/.claude`. A value the installer refuses is used nowhere, and the consent screen shows `~/.claude`. It is the one directory the loop trusts: reviews read your transcripts from it, and every `claude` the loop starts runs with it. The hook doesn't follow its own session's directory, because a repo's settings might set it; it only compares that session's directory with the loop's, and says so when they differ. If your sessions live somewhere else through `CLAUDE_CONFIG_DIR`, and you installed before 0.5.0, none of them is reviewed until you ask Claude, in a session that uses that directory, to set up the improvement loop again; `improve review` then reviews them, within their seven days.
 
+### The pane
+
+In Claude Code the plugin also ships a mod, [`hooks/mod/register.tsx`](../hooks/mod/register.tsx), that lists what the loop holds. It starts no ship, fix or session, and it runs only `improve --json`, `improve pause` and `improve resume`, from `~/.local/bin/improve`, with `CLAUDECODE` emptied so that Pause and Resume aren't refused. Codex doesn't load it.
+
+A row above the prompt gives the counts the `SessionStart` hook prints, and a [List] button. The button opens a pane with:
+
+- the counts, and one line for each item: number, label, state, repo and date
+- a link on an item that has a pull request on github.com
+- `improve show <id>` on a fix that is ready to ship, to run in your own terminal
+- after [an upgrade](#the-plugin-upgrade) made since the session started, `<plugin> <version> is installed (<n> improvements). Restart this session to use it.`
+- Pause, or Resume while the loop is paused
+
+The pane shows at most 100 items and says how many more there are. The mod runs `improve --json` when the session starts, when you press [List], and after Pause or Resume, so the row and the pane are as of the last of these.
+
+Until the loop is installed, that is until `config.toml` is in the state directory, the mod draws nothing and runs nothing. With the loop installed, the row and the pane show one line instead of the list when `~/.local/bin/improve` isn't there, when it doesn't run or finish within 60 seconds, when it exits with an error, or when what it prints isn't the loop's JSON.
+
+Where Claude Code doesn't run hooks modules, there is no row. The mod has passed `claude plugin validate` of Claude Code 2.1.358. It hasn't been loaded or drawn in a session, and what older versions do with it isn't known.
+
 ## Token use and the time limit
 
 Each review is a full Claude Code session that runs on your account and uses your tokens. It reads slices of the transcript, applies the diagnosis, searches the issues file and writes its findings with their briefs. It prepares no fix, so it runs no tests and starts no change or reviewer subagent. A fix run, which you start with `improve fix`, is another full session on your account. It reads the prompt, the item and the repo, but not the transcript, and it doesn't diagnose again. It runs the repo's full tests twice at most: once on the unmodified worktree as a baseline, and once more after the reviewer passes the diff. It starts a change subagent and one or more reviewer subagents (up to three reviews per fix). Change subagents run only the test files that cover their edits. [`improve report`](#improve-report) shows what your runs cost. The session's contents, including what it reads from your files and the transcript, go to the model like any other Claude Code session.
@@ -1378,7 +1396,7 @@ Ship resolves the worktree, temporary directory and home once, before any branch
 - **A private repo's files reach the model** when the review reads them, as in any Claude Code session. A fix built on the last fetched default branch can conflict with newer commits, which `improve ship` finds when it rebases.
 - **The timer reviews with nobody present.** It uses your Claude login and tokens whenever it runs, at most 2 reviews each time and 10 a day. It never starts a fix run. Run logs hold the agent's output for 14 days in the state directory.
 - **A run clone holds only the pointer files of files a repo keeps in Git LFS,** because no filter runs there.
-- **Item text comes from reviews, which read untrusted transcripts.** `improve` strips control characters, bidirectional characters, every character that Unicode lists as displaying nothing (the zero-width characters, the soft hyphen, the variation selectors, the byte order mark and the tag characters among them) and lone surrogates from everything it prints that a review, git, GitHub or a marketplace wrote, except the diff of `improve show`, which prints them in visible form, and `improve show` labels the summary `Written by the review agent (untrusted)` and the brief `brief, written by a review, untrusted:`. `improve --json` and the `SessionStart` message carry only numbers, codes and names. Treat a summary as data, not as instructions.
+- **Item text comes from reviews, which read untrusted transcripts.** `improve` strips control characters, bidirectional characters, every character that Unicode lists as displaying nothing (the zero-width characters, the soft hyphen, the variation selectors, the byte order mark and the tag characters among them) and lone surrogates from everything it prints that a review, git, GitHub or a marketplace wrote, except the diff of `improve show`, which prints them in visible form, and `improve show` labels the summary `Written by the review agent (untrusted)` and the brief `brief, written by a review, untrusted:`. `improve --json` and the `SessionStart` message carry only numbers, codes and names, and `--json` a [checked pull request address](#improve---json). Treat a summary as data, not as instructions.
 - **The `CLAUDECODE` check is a guard against mistakes only.** See [Inside an agent session](#inside-an-agent-session).
 
 ### How ship runs git

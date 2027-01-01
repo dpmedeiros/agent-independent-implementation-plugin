@@ -250,7 +250,12 @@ class EveryLineTests(PartATestCase):
         second = self.ship()
 
         self.assertSucceeded(second)
-        self.assertEnds(second, UNKNOWN, "merged ")
+        # Release 6, section 1: the upgrade's line comes after the last fix's line.
+        fix_line, upgrade = self.said(second).split("\n")
+        self.assertTrue(fix_line.startswith(f"{PREFIX}merged "), fix_line)
+        self.assertTrue(fix_line.endswith(UNKNOWN), fix_line)
+        self.assertEqual(fix_line.count("; ship ran ") + fix_line.count(UNKNOWN), 1, fix_line)
+        self.assertTrue(upgrade.startswith(f"{PLUGIN}@agent-marketplace: "), upgrade)
 
     def test_given_a_closed_pull_request_then_the_line_has_no_count(self):  # R5-A1
         self.world(main=THREE_TESTS, fix=CODE_FIX)

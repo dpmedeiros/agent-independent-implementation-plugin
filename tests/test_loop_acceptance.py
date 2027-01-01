@@ -2711,7 +2711,10 @@ class ImproveItemListingTests(ItemCommandTestCase):
         self.assertLessEqual({**shared, "label": "question", "state": "open", "reason": None, "head": None, "pr": None,
                               "sessions": ["session-1"]}.items(), listed[1].items())
         self.assertLessEqual({**shared, "label": "fix", "state": "merged", "reason": "marketplace-not-updated",
-                              "head": head, "pr": {"number": 41, "by_loop": True}}.items(), listed[2].items())
+                              "head": head,
+                              "pr": {"number": 41, "by_loop": True,
+                                     "url": "https://github.com/acme/widget-plugin/pull/41"}}.items(),
+                             listed[2].items())
 
     def test_given_an_unchanged_list_when_listed_again_then_no_state_file_changes(self):
         # Given

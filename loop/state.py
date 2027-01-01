@@ -40,6 +40,7 @@ MAX_REPLY_CHARACTERS = 2000
 SAFE_NAME = re.compile(r"[A-Za-z0-9._-]{1,100}")
 SAFE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 SAFE_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+PULL_REQUEST_URL = re.compile(r"https://github\.com/[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}/pull/[0-9]{1,12}")
 # C0 controls except tab and newline, DEL, C1 controls, every bidirectional control, every other character Unicode calls
 # default-ignorable (R1-71), which a terminal shows as nothing and which can carry hidden text, and lone surrogates,
 # which a terminal's encoding can't write. The default-ignorable ones are the soft hyphen, the combining grapheme
@@ -745,7 +746,12 @@ def via_agent(item: dict) -> bool:
 def status_pull_request(pr: object) -> dict | None:
     if not isinstance(pr, dict) or not is_integer(pr.get("number")):
         return None
-    return {"number": pr["number"], "by_loop": pr.get("by_loop") is True}
+    record = {"number": pr["number"], "by_loop": pr.get("by_loop") is True}
+    url = pr.get("url")
+    # Only GitHub's own address form: ship opens pull requests on github.com alone, and the pane links to this.
+    if isinstance(url, str) and PULL_REQUEST_URL.fullmatch(url) and url.endswith(f"/pull/{pr['number']}"):
+        record["url"] = url
+    return record
 
 
 def finished_sessions(state: Path, document: dict) -> list[dict]:

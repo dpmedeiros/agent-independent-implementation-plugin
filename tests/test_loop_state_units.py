@@ -1055,7 +1055,7 @@ class TouchesLoopFilesTests(unittest.TestCase):
         paths = ("loop/worker.py", "loop/prompt.md", "hooks/hooks.json", "hooks/hook_end.py", "hooks/hook_start.py",
                  "skills/improvement-loop-setup/SKILL.md", "claude/skills/improvement-loop-setup/SKILL.md",
                  "hooks/shell_guard.py", "hooks/read_gate.py", "hooks/gate_rules.py",
-                 "hooks/routing.py", "nested/plugin/hooks/routing.py")
+                 "hooks/routing.py", "nested/plugin/hooks/routing.py", "hooks/mod/register.tsx")
         for path in paths:
             for position in range(len(self.ORDINARY) + 1):
                 with self.subTest(path=path, position=position):
