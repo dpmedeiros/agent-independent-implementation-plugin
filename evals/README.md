@@ -245,7 +245,7 @@ python3 -B -m unittest discover -s tests -p test_evaluations.py -k wrong_verdict
 
 ## Verify the Codex hooks
 
-Both hosts use the [same routing script](../hooks/routing.py). The [unit tests](../tests/test_hook_routing.py) exercise installed paths, exact commands, missing inputs and context bounds. The [behavioral comparison](hook-comparison.md) separately measures what agents do.
+Both hosts use the [same routing script](../hooks/routing.py): Codex on prompt submission and Claude Code for typed review commands. The [unit tests](../tests/test_hook_routing.py) exercise installed paths, exact commands, missing inputs and context bounds. The [behavioral comparison](hook-comparison.md) separately measures what agents do.
 
 ### Run the native hook acceptance suite
 
