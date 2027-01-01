@@ -32,7 +32,7 @@ SUPPORTED_PLATFORMS = ("linux", "darwin")
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN_ROOT))
 
-# The loop package imports modules Windows lacks, such as fcntl, so this check comes before any import of it.
+# Parts of the loop package import modules Windows lacks, such as fcntl, so this check comes before any import of them.
 if sys.platform not in SUPPORTED_PLATFORMS:
     print("improvement loop isn't supported on this platform; it supports macOS, Linux and Windows through WSL2",
           file=sys.stderr)

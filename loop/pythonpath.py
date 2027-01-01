@@ -29,4 +29,5 @@ def keep_absolute_entries() -> None:
     else:
         del os.environ["PYTHONPATH"]
     dropped = {absolute(entry) for entry in entries if not os.path.isabs(entry)} - {absolute(entry) for entry in kept}
+    dropped.discard(os.path.dirname(os.__file__))  # Without the standard library's folder nothing else imports.
     sys.path[:] = [path for path in sys.path if absolute(path) not in dropped]

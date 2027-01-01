@@ -22,6 +22,8 @@ import test_loop_acceptance as acceptance  # noqa: E402
 LOOP_IMPORTS = ("json", "pathlib", "re", "shlex", "subprocess", "argparse", "tempfile", "tomllib")
 STARTUP_IMPORTS = ("sitecustomize", "usercustomize", "encodings/__init__")
 CHILD_ONLY = "child_only_module"
+BASH = shutil.which("bash")
+SHELLS = (["/bin/sh"], *(([BASH, "--posix"], [BASH]) if BASH else ()))
 # label, PYTHONPATH with {abs} and {other} standing for absolute folders, the checkout's folder that the entry names
 CASES = (
     ("leading empty entry", ":{abs}", ""),
@@ -128,13 +130,13 @@ class RegisteredCommandTests(PythonPathMixin, acceptance.InstallTestCase):
             shutil.copytree(acceptance.PLUGIN_ROOT / part, self.plugin / part,
                             ignore=shutil.ignore_patterns("__pycache__"))
 
-    def start(self, **env):
+    def start(self, shell=("/bin/sh",), **env):
         hooks = json.loads((self.plugin / "hooks" / "hooks.json").read_text(encoding="utf-8"))
         command = hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"]
         cwd, marker = self.checkout(self.sandbox, "", ("sitecustomize",))
         payload = json.dumps({"session_id": "s", "source": "startup", "cwd": str(cwd)})
         path = os.pathsep.join([str(self.sandbox.bin), os.defpath])
-        result = run(["/bin/sh", "-c", command], stdin=payload, cwd=cwd,
+        result = run([*shell, "-c", command], stdin=payload, cwd=cwd,
                      env=self.sandbox.env(path=path, CLAUDE_PLUGIN_ROOT=str(self.plugin), PYTHONPATH=".", **env))
         return result, self.imports(marker)
 
@@ -150,12 +152,94 @@ class RegisteredCommandTests(PythonPathMixin, acceptance.InstallTestCase):
         # A hook that fails doesn't stop a session from starting; it must not look like success either.
         (self.plugin / "loop" / "pythonpath.sh").unlink()
 
-        result, imported = self.start()
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                result, imported = self.start(shell)
 
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("pythonpath.sh", result.stderr)
-        self.assertEqual(result.stdout, "")
-        self.assertEqual(imported, [], "Python started with the uncleaned PYTHONPATH")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("pythonpath.sh", result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(imported, [], "Python started with the uncleaned PYTHONPATH")
+
+
+# label, PYTHONPATH before (None: unset), PYTHONPATH after (None: unset)
+SCRIPT_CASES = (
+    ("mixed entries", "/z:rel:/a:.:tools:/m", "/z:/a:/m"),
+    ("spaces", "rel dir:/with a space/lib:.:/b  two", "/with a space/lib:/b  two"),
+    ("empty", "", None),
+    ("only colons", ":::", None),
+    ("leading colon", ":/a:/b", "/a:/b"),
+    ("trailing colon", "/a:/b:", "/a:/b"),
+    ("doubled colon", "/b::/a", "/b:/a"),
+    ("dot", ".", None),
+    ("relative only", "tools:./x:../y", None),
+    ("unset", None, None),
+    ("one absolute entry", "/only", "/only"),
+)
+PRINT_AFTER = '. "$1"; if [ -n "${PYTHONPATH+set}" ]; then printf "set:%s" "$PYTHONPATH"; else printf unset; fi'
+RECORD_PYTHONPATH = 'import json, os\nprint(json.dumps(os.environ.get("PYTHONPATH")))\n'
+
+
+class CleaningScriptTests(unittest.TestCase):
+    def test_given_a_pythonpath_when_the_script_is_sourced_then_exactly_the_absolute_entries_stay_in_order(self):
+        script = str(acceptance.PLUGIN_ROOT / "loop" / "pythonpath.sh")
+        for shell in SHELLS:
+            for label, before, after in SCRIPT_CASES:
+                with self.subTest(label, shell=shell):
+                    env = {"PATH": os.defpath} if before is None else {"PATH": os.defpath, "PYTHONPATH": before}
+
+                    result = run([*shell, "-c", PRINT_AFTER, "sh", script], env=env, cwd="/")
+
+                    self.assertEqual((result.returncode, result.stderr), (0, ""))
+                    self.assertEqual(result.stdout, "unset" if after is None else f"set:{after}")
+
+
+class WhatPythonIsGivenTests(PythonPathMixin, acceptance.InstallTestCase):
+    """The launcher and the registered command, each starting a stand-in that records its PYTHONPATH."""
+
+    def values(self):
+        folders = self.absolute_folders(self.sandbox)
+        spaced = str(self.sandbox.root / "with a space")
+        return (
+            (f".:{folders['other']}::tools:{spaced}:{folders['abs']}:",
+             os.pathsep.join([folders["other"], spaced, folders["abs"]])),
+            (folders["abs"], folders["abs"]),
+            (":.:tools:", None),
+            (None, None),
+        )
+
+    def stand_in(self, script):
+        root = self.sandbox.root / "a stand in"
+        shutil.copytree(acceptance.PLUGIN_ROOT / "loop", root / "loop", ignore=shutil.ignore_patterns("__pycache__"))
+        (root / script).parent.mkdir(exist_ok=True)
+        (root / script).write_text(RECORD_PYTHONPATH, encoding="utf-8")
+        return root
+
+    def assertGiven(self, start):
+        for value, expected in self.values():
+            with self.subTest(value=value):
+                result = start({} if value is None else {"PYTHONPATH": value})
+
+                self.assertSucceeded(result)
+                self.assertEqual(json.loads(result.stdout), expected)
+
+    def test_given_mixed_entries_when_the_installed_launcher_runs_then_improve_gets_the_absolute_ones(self):
+        repo, marketplace = self.create_installable_checkouts()
+        self.assertSucceeded(self.install(repo, marketplace))
+        root = self.stand_in("loop/improve.py")
+        (self.sandbox.state / "plugin_root").write_text(f"{root}\n", encoding="utf-8")
+
+        self.assertGiven(lambda extra: run([str(self.shim)], env=self.sandbox.env(**extra), cwd=self.sandbox.root))
+
+    def test_given_mixed_entries_when_the_registered_command_runs_then_the_hook_gets_the_absolute_ones(self):
+        hooks = json.loads((acceptance.PLUGIN_ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+        command = hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        root = self.stand_in("hooks/hook_start.py")
+        path = os.pathsep.join([str(self.sandbox.bin), os.defpath])
+
+        self.assertGiven(lambda extra: run(
+            ["/bin/sh", "-c", command], cwd=self.sandbox.root,
+            env=self.sandbox.env(path=path, CLAUDE_PLUGIN_ROOT=str(root), **extra)))
 
 
 class StartedByHandTests(PythonPathMixin, acceptance.InstallTestCase):
@@ -258,9 +342,7 @@ class ProgramsTheLoopStartsTests(PythonPathMixin, acceptance.LoopCommandTestCase
             with self.subTest(label):
                 folders, given, _imported = self.timer_off(value)
 
-                for text in given:
-                    kept = [entry for entry in (text or "").split(os.pathsep) if entry in folders.values()]
-                    self.assertEqual(kept, [folders["abs"], folders["other"]], text)
+                self.assertEqual(set(given), {os.pathsep.join([folders["abs"], folders["other"]])})
 
     def test_given_no_pythonpath_when_the_loop_starts_a_program_then_it_is_still_unset(self):
         _folders, given, _imported = self.timer_off(None)

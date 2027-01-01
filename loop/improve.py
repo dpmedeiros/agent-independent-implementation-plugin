@@ -55,7 +55,6 @@ if __name__ == "__main__":
 from contextlib import contextmanager  # noqa: E402
 import functools  # noqa: E402
 import json  # noqa: E402
-import os  # noqa: E402
 import re  # noqa: E402
 import secrets  # noqa: E402
 import shutil  # noqa: E402

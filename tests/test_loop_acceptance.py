@@ -555,7 +555,7 @@ class HookRegistrationTests(unittest.TestCase):
         # Then
         # A76: main's command form, superseding A1's `command -v python3 ... || true` guard.
         # PYTHONPATH is cleaned first, in the same shell, because Python imports from it before the script runs.
-        command = ('. "${CLAUDE_PLUGIN_ROOT}/loop/pythonpath.sh"; '
+        command = ('. "${CLAUDE_PLUGIN_ROOT}/loop/pythonpath.sh" && '
                    'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/hook_start.py"')
         self.assertIn({"type": "command", "command": command, "timeout": 10},
                       [hook for group in hooks.get("SessionStart", []) for hook in group["hooks"]])

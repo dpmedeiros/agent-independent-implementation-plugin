@@ -5,7 +5,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOKS = ROOT / "hooks"
-LOOP_COMMAND = ('. "${CLAUDE_PLUGIN_ROOT}/loop/pythonpath.sh"; '
+LOOP_COMMAND = ('. "${CLAUDE_PLUGIN_ROOT}/loop/pythonpath.sh" && '
                 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/hook_start.py"')
 
 
