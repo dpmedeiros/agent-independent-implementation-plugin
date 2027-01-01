@@ -29,12 +29,11 @@ class LoopHookRegistrationTests(unittest.TestCase):
         self.assertFalse((HOOKS / "hook_end.py").exists())
 
     def test_given_the_hook_config_when_read_then_the_routing_registrations_stay_beside_the_loop_hook(self):
-        # Then: the loop adds SessionStart and leaves the routing hook on prompt submission and review commands.
-        for event in ("UserPromptSubmit", "UserPromptExpansion"):
-            with self.subTest(event=event):
-                commands = [hook["command"] for _, hook in registrations(event)]
-                self.assertEqual(1, len(commands))
-                self.assertIn("hooks/routing.py", commands[0])
+        # Then: the loop adds SessionStart and leaves the routing hook on review commands only.
+        commands = [hook["command"] for _, hook in registrations("UserPromptExpansion")]
+        self.assertEqual(1, len(commands))
+        self.assertIn("hooks/routing.py", commands[0])
+        self.assertEqual([], registrations("UserPromptSubmit"))
 
 
 if __name__ == "__main__":

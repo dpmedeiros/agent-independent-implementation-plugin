@@ -6,21 +6,23 @@ For coding work, select [Independent Implementation](../skills/independent-imple
 
 | Event | Host | Script | What it does |
 | --- | --- | --- | --- |
-| `UserPromptSubmit` | Claude Code, Codex | [`routing.py`](../hooks/routing.py) | Adds a [role and skill reminder](#both-hosts) to direct coding requests |
+| `UserPromptSubmit` | Codex | [`routing.py`](../hooks/routing.py) | Adds a [role and skill reminder](#codex) to direct coding requests |
 | `UserPromptExpansion` | Claude Code | [`routing.py`](../hooks/routing.py) | Adds a [review reminder](#claude-code) to typed review commands |
 | `SessionStart` | Claude Code | [`hook_start.py`](../hooks/hook_start.py) | Says what the [improvement loop](#improvement-loop) needs from you, once you install the loop |
 
 No hook blocks a prompt, a tool call or a session, calls a model or uses the network. Each has a 10-second timeout.
 
-## Both hosts
+## Codex
 
-[Claude Code](../hooks/hooks.json) and [Codex](../hooks/codex/hooks.json) run [routing.py](../hooks/routing.py) on prompt submission. For direct English requests such as “Fix the plugin hook” or “Add a comment to app.py”, it supplies a short reminder about assigned roles and the installed skill path. It stays silent for prompts that end in a question mark, say the work is read-only, or mention a README, documentation or a Markdown file. Short follow-ups, other languages and indirect requests can miss the match. For example, “Refactor the payment service” gets no reminder because it names no plugin, hook, test, script or source file. A reminder grants no authority. In Codex, review changed definitions in [Settings or /hooks](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks).
-
-The reminder is limited to 768 characters. If the installed path would exceed that limit, the reminder names the skill. Missing input fields are ignored. An unreadable event, a missing skill or a missing script or plugin folder produces a warning, and the registered command exits 0 so the prompt is never blocked. The script stores no paths and runs no project commands.
+[Codex](../hooks/codex/hooks.json) runs [routing.py](../hooks/routing.py) on prompt submission. For direct English requests such as “Fix the plugin hook” or “Add a comment to app.py”, it supplies a short reminder about assigned roles and the installed skill path. It stays silent for prompts that end in a question mark, say the work is read-only, or mention a README, documentation or a Markdown file. Short follow-ups, other languages and indirect requests can miss the match. For example, “Refactor the payment service” gets no reminder because it names no plugin, hook, test, script or source file. Review changed definitions in [Settings or /hooks](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks).
 
 ## Claude Code
 
-Typing `/review`, `/code-review` or `/independent-implementation:code-review` adds a reminder about independent assessment and the requested report format. An assigned reviewer returns their own assessment. The reminder cannot establish whether a reviewer is isolated. [Formal reviews](../skills/independent-implementation/references/review.md) stay pending without the required controls and evidence.
+[Claude Code](../hooks/hooks.json) gets no reminder for ordinary prompts and selects Independent Implementation from the skill’s description. Typing `/review`, `/code-review` or `/independent-implementation:code-review` runs the same script, which adds a reminder about independent assessment and the requested report format. An assigned reviewer returns their own assessment. The reminder cannot establish whether a reviewer is isolated. [Formal reviews](../skills/independent-implementation/references/review.md) stay pending without the required controls and evidence.
+
+## Limits on both hosts
+
+A reminder grants no authority. It is limited to 768 characters. If the installed path would exceed that limit, the reminder names the skill. Missing input fields are ignored. An unreadable event, a missing skill or a missing script or plugin folder produces a warning, and the registered command exits 0 so the prompt is never blocked. The script stores no paths and runs no project commands.
 
 ## Improvement loop
 

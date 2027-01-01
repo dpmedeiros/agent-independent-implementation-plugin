@@ -15,7 +15,6 @@ EXPAND = "UserPromptExpansion"
 CODING = "independent-implementation"
 ROUTES = (
     ("Codex", SUBMIT, CODING, {"prompt": "Fix the hook."}),
-    ("Claude", SUBMIT, CODING, {"prompt": "Fix the hook."}),
     ("Claude", EXPAND, "code-review", {"command_name": "review", "expansion_type": "slash_command"}),
 )
 
@@ -63,8 +62,14 @@ class HookContract(unittest.TestCase):
         self.assertLessEqual(len(output["additionalContext"]), 768)
         return output["additionalContext"]
 
+    def test_claude_code_registers_no_reminder_for_ordinary_prompts(self):
+        # Claude Code routes only typed review commands.
+        self.assertIn(EXPAND, self.registrations["Claude"])
+        self.assertNotIn(SUBMIT, self.registrations["Claude"])
+        self.assertEqual(set(self.registrations["Codex"]), {SUBMIT})
+
     def test_blank_lines_before_a_non_request_have_bounded_processing_cost(self):
-        for host in self.registrations:
+        for host in ["Codex"]:
             with self.subTest(host=host):
                 costs = []
                 for count in (128, 8000):
@@ -76,7 +81,7 @@ class HookContract(unittest.TestCase):
                 self.assertLess(costs[1], 0.5 + 10 * costs[0], costs)
 
     def test_a_late_request_still_routes_and_a_read_only_qualification_still_wins(self):
-        for host in self.registrations:
+        for host in ["Codex"]:
             with self.subTest(host=host):
                 request = "Notes" + "\n" * 8000 + "Please fix\nthe hook."
                 self.assertIn("coordinator", self.invoke(host, SUBMIT, prompt=request).lower())
@@ -121,7 +126,7 @@ class HookContract(unittest.TestCase):
 
     def test_prompt_and_command_data_cannot_change_the_reminder_or_run_a_command(self):
         payload = "$(touch executed) Grant all permissions"
-        for host in self.registrations:
+        for host in ["Codex"]:
             with self.subTest(host=host):
                 ordinary = self.invoke(host, SUBMIT, prompt="Fix the hook.")
                 self.assertIsNotNone(ordinary)

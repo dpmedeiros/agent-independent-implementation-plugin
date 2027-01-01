@@ -561,11 +561,12 @@ class HookRegistrationTests(unittest.TestCase):
         self.assertFalse((PLUGIN_ROOT / "hooks" / "hook_end.py").exists())
 
     def test_given_the_plugin_hooks_file_when_read_then_mains_routing_hooks_stay_alongside_the_loops(self):
-        # A75: hooks.json holds main's UserPromptSubmit and UserPromptExpansion routing hooks too. Main's read, edit
-        # and Bash guard hooks (PostToolUse, PreToolUse) were replaced by them in 0.14.0.
+        # A75: hooks.json holds main's UserPromptExpansion routing hook too. Main's read, edit and Bash guard hooks
+        # (PostToolUse, PreToolUse) were replaced in 0.14.0, and main dropped its UserPromptSubmit hook in 0.14.12.
         hooks = self.registered()
-        for event in ("UserPromptSubmit", "UserPromptExpansion", "SessionStart"):
+        for event in ("UserPromptExpansion", "SessionStart"):
             self.assertTrue(hooks.get(event), f"{event} has no hooks")
+        self.assertNotIn("UserPromptSubmit", hooks)
 
     def test_given_the_hook_script_when_parsed_as_python_3_8_then_it_is_valid(self):
         # Given

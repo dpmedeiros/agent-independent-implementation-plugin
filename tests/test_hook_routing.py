@@ -50,7 +50,7 @@ class Routing(unittest.TestCase):
         return json.loads(result.stdout) if result.stdout else {}
 
     def test_no_tool_interception_and_only_codex_context_is_capped_in_registration(self):
-        self.assertEqual(set(self.routes["Claude"]), {"UserPromptSubmit", "UserPromptExpansion"})
+        self.assertEqual(set(self.routes["Claude"]), {"UserPromptExpansion"})
         self.assertEqual(set(self.routes["Codex"]), {"UserPromptSubmit"})
         cap = self.routes["Codex"]["UserPromptSubmit"][0]["hooks"][0]["additionalContextLimit"]
         self.assertTrue(0 < cap <= 256)
@@ -70,12 +70,11 @@ class Routing(unittest.TestCase):
         self.assertLessEqual(len(context), 768)
         return context
 
-    def test_both_hosts_route_a_coding_request_before_any_edit_without_deciding_permissions(self):
-        for host in self.routes:
-            context = self.context(host, "UserPromptSubmit", COORDINATOR, prompt="Add a comment to app.py.")
-            self.assertIn("coordinator", context.lower())
-            self.assertIn("assigned", context.lower())
-            self.assertFalse((self.project / "llm-independent-implementation").exists())
+    def test_codex_routes_a_coding_request_before_any_edit_without_deciding_permissions(self):
+        context = self.context("Codex", "UserPromptSubmit", COORDINATOR, prompt="Add a comment to app.py.")
+        self.assertIn("coordinator", context.lower())
+        self.assertIn("assigned", context.lower())
+        self.assertFalse((self.project / "llm-independent-implementation").exists())
 
     def test_typed_commands_reach_the_review_procedure_without_affecting_unrelated_expansions(self):
         event = "UserPromptExpansion"
@@ -92,12 +91,11 @@ class Routing(unittest.TestCase):
         self.assertEqual({}, self.invoke("Claude", event, command_name="review", expansion_type="mcp_prompt"))
 
     def test_missing_inputs_and_read_only_tasks_are_quiet(self):
-        for host in self.routes:
-            for text in (None, 42, "Add a wall hook", "Fix app.py. Do not make changes.",
-                         "Update README.md", "Run tests", "Review the plugin", "Fix it", "/review app.py", "Add a coat hook",
-                         "The hook should exit 2. Why does it fail?", "Fix it. Can I inspect app.py?"):
-                with self.subTest(host=host, prompt=text):
-                    self.assertEqual({}, self.invoke(host, "UserPromptSubmit", prompt=text))
+        for text in (None, 42, "Add a wall hook", "Fix app.py. Do not make changes.",
+                     "Update README.md", "Run tests", "Review the plugin", "Fix it", "/review app.py", "Add a coat hook",
+                     "The hook should exit 2. Why does it fail?", "Fix it. Can I inspect app.py?"):
+            with self.subTest(prompt=text):
+                self.assertEqual({}, self.invoke("Codex", "UserPromptSubmit", prompt=text))
 
     def test_internal_blank_lines_do_not_exhaust_the_registered_prompt_timeout(self):
         # Each newline could start a request. Scanning every remaining suffix is quadratic.
@@ -107,7 +105,7 @@ class Routing(unittest.TestCase):
                 self.assertEqual({}, self.invoke("Codex", "UserPromptSubmit", prompt=prompt))
 
     def test_indented_request_after_a_line_break_still_routes(self):
-        self.context("Claude", "UserPromptSubmit", COORDINATOR,
+        self.context("Codex", "UserPromptSubmit", COORDINATOR,
                      prompt="The parser drops a record\n\n    Please fix parser.py.")
 
     def test_installed_skill_is_a_fallback_only_when_the_project_selects_no_revision(self):
@@ -115,7 +113,6 @@ class Routing(unittest.TestCase):
         deeper.parent.mkdir(parents=True)
         cases = (
             ("Codex", "UserPromptSubmit", COORDINATOR, dict(prompt="Fix the hook.")),
-            ("Claude", "UserPromptSubmit", COORDINATOR, dict(prompt="Fix the hook.")),
             ("Claude", "UserPromptExpansion", REVIEW, dict(command_name="review", expansion_type="slash_command")),
         )
         for long_path in (False, True):
@@ -141,8 +138,7 @@ class Routing(unittest.TestCase):
         handlers = [(host, event, handler) for host, events in self.routes.items()
                     for event, groups in events.items() for group in groups for handler in group["hooks"]]
         self.assertEqual({(host, event) for host, event, _ in handlers},
-                         {("Claude", "UserPromptSubmit"), ("Claude", "UserPromptExpansion"),
-                          ("Codex", "UserPromptSubmit")})
+                         {("Claude", "UserPromptExpansion"), ("Codex", "UserPromptSubmit")})
         for missing, remove in (("script", (self.plugin / "hooks/routing.py").unlink),
                                 ("plugin folder", lambda: shutil.rmtree(self.plugin))):
             remove()
