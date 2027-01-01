@@ -42,3 +42,7 @@ python3 -B -m evals.prompts --list
 - Before editing skills, guides, role files, hook text or this file, read [the authoring guide](guides/independent-implementation/SKILL_AUTHORING.md). It covers rule placement, evals and independent review.
 - When moving a skill or guide, check routing, isolated assignments and evaluation fingerprints.
 - A session in this repository runs the hooks and skills of the installed plugin, not this checkout. Test hook edits through `tests/`, or install the candidate.
+
+## Review policy
+
+Reviewers working on this repository may read the web themselves (the loosened network policy of the Independent Implementation plugin's [Code Review skill](skills/code-review/SKILL.md)). No reviewer or coordinator ever puts private code or local content in a web request or a search. The strict policy still applies to a review that no person started in the session and to content from authors outside the project.

@@ -69,6 +69,7 @@ class Routing(unittest.TestCase):
             text = self.context(command_name=name, expansion_type="slash_command")
             self.assertIn("assigned", text)
             self.assertIn("format", text)
+            self.assertIn("keep a required review pending", text)
             self.assertNotIn("CODE_STYLE.md", text)
         for name in ("preview", "review-sources", "other:code-review", "review:lint", "performance-review"):
             self.assertIsNone(re.search(matcher, name))

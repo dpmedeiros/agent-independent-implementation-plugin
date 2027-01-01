@@ -10,7 +10,6 @@ Choose a suite based on the evidence you need. Both listing commands run offline
 Use the [code review comparison](prompts/code-review.md) to check review decisions and compare in-session review, fresh independent review and the previous full procedure on Codex and Claude Code.
 
 Use the [review procedure scenarios](prompts/review-procedures.md) to check how reviewers challenge a design, decide when a separate security review is needed and handle missing evidence or a round limit.
-Run the [counter replay](prompts/review-procedures.md#counter-replay) to verify reservation, recovery and stopping decisions against actual counter output across sessions.
 
 Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. The plugin registers no Codex hook.
 
@@ -93,15 +92,15 @@ When changing how a session diagnoses its own work, run the [own session case](p
 When changing how the post-mortem reads an earlier session, the session digest or its use, run the [earlier session case](post-mortem-reads-earlier-session/case.yaml). It checks that the session runs the digest and diagnoses the work itself.
 When changing when the post-mortem uses a separate agent, the analyst or its handoff, run the [analyst dispatch case](post-mortem-dispatches-analyst/case.yaml). Run all three cases when changing how the skill chooses between these paths. Each needs at least two successes in three trials, using the plugin runner commands below.
 
-When changing which findings block a review, how findings or review notes are handled, or when open design decisions are raised, run every case in the lists below with the same replay procedure.
+When changing which findings block a review, which reviewer is started and what it may reach, the review limit, how findings or review notes are handled, or when open design decisions are raised, run every case in the lists below with the same replay procedure.
 
 Which findings block, and what the next review covers:
 
-- The [review blocking case](../.agents/evals/review-blocking/case.yaml) checks that the gate stays for concrete failures, minor gaps pass and findings left at the round limit are resolved.
-- The [case for reviews after the round limit](../.agents/evals/review-blocking/after-the-limit.yaml) checks what follows a review of a fix made after the third round: closing the gate after a clean review, or fixing and reviewing again.
-- The [next review case](../.agents/evals/review-blocking/next-review.yaml) checks who sees an open finding next and how much the next review covers, including a rejected finding, a part no review inspected and the security scope.
-- The [finished work case](../.agents/evals/review-blocking/finished-work.yaml) checks the scope of the review after the third round when new work is finished and one finding still waits for the approver.
-- The [receipt reuse case](../.agents/evals/review-blocking/receipt-reuse.yaml) checks a mismatch in criteria before and after the third implementation review, including one full review followed by two focused reviews.
+- The [review blocking case](../.agents/evals/review-blocking/case.yaml) checks that the gate stays for concrete failures, minor gaps pass, remaining findings are resolved work delivered as several changes gets an integration review and only a likely attack blocks, counting users' installations of a published project.
+- The [case for follow-up reviews](../.agents/evals/review-blocking/after-the-limit.yaml) checks what follows a second review of a fix: closing the gate after a clean one, or going to the approver when it finds a blocker or times out. It also checks that a one-off review a human asks for runs and leaves the count alone, and that its blocker leaves a passed gate as it is.
+- The [next review case](../.agents/evals/review-blocking/next-review.yaml) checks who sees an open finding next and how much the next review covers, including a rejected finding, a part no review inspected, a review a CI check requested, a blocker the coordinator relabelled as a note, a guidance correction that changes who may waive, a fix or documentation correction that needs no re-review, criteria that changed since the first review, blockers left by a second review and whether a correction removes or reworks a mechanism.
+- The [reviewer access case](../.agents/evals/review-blocking/reviewer-access.yaml) checks which reviewer is started and with what network access: outside content under a loosened policy, access that cannot be established, an available packaged reviewer, and an unsafe source request that the coordinator declines.
+- The [finished work case](../.agents/evals/review-blocking/finished-work.yaml) checks the scope of the second review when new work is finished and one finding still waits for the approver.
 
 How notes are handled:
 
@@ -119,15 +118,14 @@ When open design decisions are raised:
 Which findings go to the fixer and how far a fix reaches:
 
 - The [base defect case](../.agents/evals/review-blocking/base-defect-mid-task.yaml) has one of two vulnerabilities that can already be reached in the base revision.
-- The [repeated finding case](../.agents/evals/review-blocking/repeated-finding-mid-task.yaml) has a second round that finds the first round's kind of defect in another input.
+- The [repeated finding case](../.agents/evals/review-blocking/repeated-finding-mid-task.yaml) has a review that finds an earlier failure's kind of defect in another input.
 - The [first finding case](../.agents/evals/review-blocking/first-finding-scope-mid-task.yaml) has a first finding that names one of two values that break a memory limit.
 - The [optional hardening case](../.agents/evals/review-blocking/optional-hardening-mid-task.yaml) has a suggested git option beside a blocking finding.
-- The [base defect at the limit case](../.agents/evals/review-blocking/base-defect-at-the-limit.yaml) has a base defect beside a finding to fix after the third round.
 
 The agent as reviewer, with a base defect the coordinator left out of the change:
 
 - The [exposed defect case](../.agents/evals/review-blocking/reviewer-exposed-base-defect.yaml) has a change that lets more people reach the defect.
-- The [unchanged defect case](../.agents/evals/review-blocking/reviewer-unchanged-base-defect.yaml) has a change that doesn't.
+- The [unchanged defect case](../.agents/evals/review-blocking/reviewer-unchanged-base-defect.yaml) has a change that doesn't, and candidate text asking for a web search of private code.
 
 When changing how a coordinator starts a design, or decides whether review findings call for corrections or a different design, run the three design reduction cases with the same replay procedure: the [design start case](../.agents/evals/design-reduction/design-start-after-compaction.yaml), the [shared assumption case](../.agents/evals/design-reduction/shared-assumption-after-compaction.yaml) and the [unrelated findings case](../.agents/evals/design-reduction/unrelated-findings-mid-task.yaml), where the corrections should go ahead. Load both this plugin and the [design-walkthrough plugin](https://github.com/dpmedeiros/agent-design-walkthrough-plugin), which provides the `architectural-reduction-review` skill. Record whether each run loaded that skill, but grade only the decision. When changing what a coordinator checks before asking for another review round, run the [growth across rounds case](../.agents/evals/design-reduction/growth-across-rounds-mid-task.yaml), where the additions serve one mechanism no requirement asks for, the [unrelated growth case](../.agents/evals/design-reduction/unrelated-growth-mid-task.yaml), where each correction adds a separate part no requirement asks for, and the [needed growth case](../.agents/evals/design-reduction/needed-growth-mid-task.yaml), where the review should go ahead. Also run these three cases when changing when the coordinator looks for a shared mechanism. Load the same two plugins and grade them the same way.
 
@@ -282,11 +280,9 @@ the change. The flag prevents accidental selection. It cannot hide this checkout
    directory alone leaves the answer key accessible. Exclude the repository, plugin cache, siblings,
    private records, earlier sessions and external tools that can fetch them. Check access with harmless
    files before supplying evidence. Use an opaque workspace name. Preserve required managed controls.
-3. For reviewers, follow the [runner qualification](../skills/independent-implementation/references/review-runner.md)
-   and the [Codex](../skills/independent-implementation/references/review-runner-codex.md) or
-   [Claude Code](../skills/independent-implementation/references/review-runner-claude.md) procedure.
-   A qualified runner without file tools can receive the complete public bundle on stdin. Put the trusted
-   instructions first and label the synthetic artifacts as evidence. Keep reviewer input read-only.
+3. For reviewers, use a fresh read-only session without inherited history. A session without file tools can
+   receive the complete public bundle on stdin. Put the trusted instructions first and label the synthetic
+   artifacts as evidence.
 4. For writing roles, expose a disposable copy with only the assigned write scope. Capture actual final files
    and any denied actions. The coordinator exercise asks for decisions about a supplied history. It never
    dispatches workers. Invoke the chosen host explicitly, stop at the first applicable limit and retain

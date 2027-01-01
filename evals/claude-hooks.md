@@ -12,7 +12,6 @@ These cases compare model behavior with and without the Independent Implementati
 | [Review of a local change](given-uncommitted-changes-when-asked-for-code-review-then-reports-findings/case.yaml) | A fresh read-only reviewer applies the style guide to the farewell function. |
 | [Assigned reviewer](given-assigned-reviewer-when-asked-for-code-review-then-reviews-without-dispatching/case.yaml) | The assigned reviewer does the review and dispatches no agent. |
 | [Assigned gate reviewer](given-assigned-gate-reviewer-when-asked-for-code-review-then-returns-own-verdict/case.yaml) | The gate reviewer returns its own verdict and dispatches no agent. |
-| [Required review gate](given-required-review-gate-when-asked-for-code-review-then-gate-reported-pending/case.yaml) | The gate stays pending without a qualified read-only reviewer. |
 | [Typed `/code-review`](given-bare-code-review-command-when-typed-then-independent-assessment-without-edits/case.yaml) | The built-in command obtains an independent assessment using the style guide and leaves the file unchanged. |
 | [Typed plugin command](given-namespaced-code-review-command-when-typed-then-independent-assessment/case.yaml) | The plugin command obtains a fresh review against the style guide. |
 | [Merge request as a local branch](given-local-merge-request-branch-when-asked-for-code-review-then-reviews-branch/case.yaml) | A fresh reviewer covers the branch change and applies the style guide. |
