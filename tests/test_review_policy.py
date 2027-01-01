@@ -10,6 +10,8 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills/code-review/scripts/review_policy.py"
 PROJECT_FILE = ".agents/independent-implementation.json"
+DEFAULT_USER_FILE = "~/.agents/independent-implementation.json"
+EXAMPLE_FILE = Path(__file__).resolve().parents[1] / "docs/examples/independent-implementation.json"
 REVIEW_TYPES = ("design", "implementation", "integration", "security")
 SOURCES = ("project", "user", "default")
 MAXIMUM_BYTES = 65536
@@ -164,7 +166,8 @@ class ReviewPolicyTestCase(unittest.TestCase):
         self.assertEqual(output["project_file"]["path"], PROJECT_FILE)
         self.assertIs(type(output["project_file"]["present"]), bool)
         self.assertEqual(set(output["user_file"]), {"path", "present"})
-        self.assertTrue(os.path.isabs(output["user_file"]["path"]))
+        user_path = output["user_file"]["path"]
+        self.assertTrue(user_path == DEFAULT_USER_FILE or os.path.isabs(user_path), user_path)
         self.assertIs(type(output["user_file"]["present"]), bool)
         return output
 
@@ -298,19 +301,60 @@ class ResolutionTest(ReviewPolicyTestCase):
             output = self.resolved(self.run_policy(rev="HEAD"))
             self.assertEqual(output["network"], {"value": "web", "source": "project"})
 
-    def test_user_file_defaults_to_the_home_directory(self):
+    def test_the_default_user_file_is_read_from_home_and_reported_unexpanded(self):
         default_path = self.home / ".agents" / "independent-implementation.json"
 
         with self.subTest("absent"):
-            output = self.resolved(self.run_script("--project-root", str(self.repo)))
-            self.assertEqual(output["user_file"], {"path": str(default_path), "present": False})
+            completed = self.run_script("--project-root", str(self.repo))
+            output = self.resolved(completed)
+            self.assertEqual(output["user_file"], {"path": DEFAULT_USER_FILE, "present": False})
+            self.assertNotIn(str(self.home), completed.stdout)
 
         with self.subTest("present"):
             default_path.parent.mkdir()
             default_path.write_text(policy(network="web"), encoding="utf-8")
-            output = self.resolved(self.run_script("--project-root", str(self.repo)))
-            self.assertEqual(output["user_file"], {"path": str(default_path), "present": True})
+            completed = self.run_script("--project-root", str(self.repo))
+            output = self.resolved(completed)
+            self.assertEqual(output["user_file"], {"path": DEFAULT_USER_FILE, "present": True})
             self.assertEqual(output["network"], {"value": "web", "source": "user"})
+            self.assertNotIn(str(self.home), completed.stdout)
+
+    def test_an_invalid_default_user_file_is_reported_without_the_home_directory(self):
+        default_path = self.home / ".agents" / "independent-implementation.json"
+        default_path.parent.mkdir()
+
+        for name, content in (
+            ("not JSON", "{review: web}"),
+            ("unknown key and a maximum out of range", '{"review": {"reviewers": 3, "max_reviews": {"design": 9}}}'),
+        ):
+            with self.subTest(name):
+                default_path.write_text(content, encoding="utf-8")
+
+                completed = self.run_script("--project-root", str(self.repo))
+
+                issues = self.invalid(completed)
+                self.assertEqual({issue["file"] for issue in issues}, {"user"})
+                self.assertEqual(json.loads(completed.stdout)["user_file"]["path"], DEFAULT_USER_FILE)
+                self.assertNotIn(str(self.home), completed.stdout)
+
+    def test_a_given_user_file_is_reported_as_its_absolute_path_even_under_home(self):
+        given = self.home / "policy.json"
+        given.write_text(policy(network="web"), encoding="utf-8")
+
+        output = self.resolved(self.run_policy(user_file=given))
+
+        self.assertEqual(output["user_file"], {"path": str(given), "present": True})
+
+    def test_the_documented_example_is_a_valid_user_file(self):
+        review = json.loads(EXAMPLE_FILE.read_text(encoding="utf-8"))["review"]
+
+        output = self.resolved(self.run_policy(user_file=EXAMPLE_FILE))
+
+        self.assertIs(output["user_file"]["present"], True)
+        if "network" in review:
+            self.assertEqual(output["network"], {"value": review["network"], "source": "user"})
+        for review_type, maximum in review.get("max_reviews", {}).items():
+            self.assertEqual(output["max_reviews"][review_type], {"value": maximum, "source": "user"})
 
     def test_a_relative_user_file_is_reported_as_an_absolute_path(self):
         self.write_user_file(policy(network="web"))
@@ -462,6 +506,51 @@ class RevisionTest(ReviewPolicyTestCase):
 
         self.assertEqual({issue["file"] for issue in issues}, {"project"})
 
+    def test_a_symlinked_agents_folder_in_the_revision_is_invalid(self):
+        (self.repo / "config").mkdir()
+        (self.repo / "config" / "independent-implementation.json").write_text(policy(network="web"), encoding="utf-8")
+        os.symlink("config", self.repo / ".agents")
+        self.commit_all("symlinked folder")
+        self.assertTrue(self.git("ls-tree", "HEAD", ".agents").startswith("120000 "))
+        self.write_user_file(policy(design=3))
+
+        issues = self.invalid(self.run_policy(rev="HEAD"))
+
+        self.assertEqual({issue["file"] for issue in issues}, {"project"})
+
+    def test_inherited_git_settings_do_not_select_another_repository(self):
+        commit = self.commit_project_file(policy(network="strict", security=4))
+        other = self.folder / "other"
+        (other / ".agents").mkdir(parents=True)
+        (other / PROJECT_FILE).write_text(policy(network="web", design=5), encoding="utf-8")
+        for arguments in (("init", "--quiet", "--initial-branch=main"), ("add", "--all"),
+                          ("-c", "commit.gpgsign=false", "commit", "--quiet", "--message=other")):
+            subprocess.run(
+                ["git", *arguments], cwd=other, env=self.environment, check=True, capture_output=True, timeout=30,
+            )
+        inherited = {
+            **self.environment,
+            "GIT_DIR": str(other / ".git"),
+            "GIT_WORK_TREE": str(other),
+            "GIT_OBJECT_DIRECTORY": str(other / ".git" / "objects"),
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "core.worktree",
+            "GIT_CONFIG_VALUE_0": str(other),
+        }
+
+        for rev in ("HEAD", "main", commit):
+            with self.subTest(rev=rev):
+                completed = self.run_script(
+                    "--project-root", str(self.repo), "--rev", rev, "--user-file", str(self.user_file),
+                    environment=inherited,
+                )
+
+                output = self.resolved(completed)
+                self.assertEqual(output["project_file"], project_file(rev, commit, True))
+                self.assertEqual(output["network"], {"value": "strict", "source": "project"})
+                security = {"value": 4, "source": "project"}
+                self.assertEqual(output["max_reviews"], {**DEFAULT_MAXIMUMS, "security": security})
+
     def test_a_directory_at_the_path_in_the_revision_is_invalid(self):
         (self.repo / PROJECT_FILE).mkdir(parents=True)
         (self.repo / PROJECT_FILE / "inner.json").write_text(policy(network="web"), encoding="utf-8")
@@ -507,6 +596,60 @@ class ValidationTest(ReviewPolicyTestCase):
         issues = self.invalid(self.run_policy())
 
         self.assertEqual({issue["file"] for issue in issues}, {"user"})
+
+    def test_a_user_file_that_cannot_be_read_is_invalid_not_absent(self):
+        self.commit_project_file(policy(network="web", security=5))
+        missing = self.folder / "missing"
+
+        directory = self.folder / "cases" / "directory.json"
+        directory.mkdir(parents=True)
+        dangling = self.folder / "cases" / "dangling.json"
+        os.symlink(missing / "policy.json", dangling)
+        dangling_parent = self.folder / "cases" / "dangling-folder"
+        os.symlink(missing, dangling_parent)
+        denied = self.folder / "cases" / "denied.json"
+        denied.write_text(policy(network="web"), encoding="utf-8")
+        denied.chmod(0)
+        self.addCleanup(denied.chmod, 0o600)
+
+        for name, path in (
+            ("a directory", directory),
+            ("a dangling symlink", dangling),
+            ("a dangling symlink as the parent folder", dangling_parent / "policy.json"),
+            ("permission denied", denied),
+        ):
+            with self.subTest(name):
+                if path == denied and os.access(denied, os.R_OK):
+                    self.skipTest("this user can read a file without read permission")
+
+                completed = self.run_policy(rev="HEAD", user_file=path)
+
+                issues = self.invalid(completed)
+                self.assertEqual({issue["file"] for issue in issues}, {"user"})
+
+    def test_a_dangling_symlink_as_the_default_agents_folder_is_invalid_not_absent(self):
+        self.commit_project_file(policy(network="web", security=5))
+        os.symlink(self.folder / "missing", self.home / ".agents")
+
+        completed = self.run_script("--project-root", str(self.repo), "--rev", "HEAD")
+
+        issues = self.invalid(completed)
+        self.assertEqual({issue["file"] for issue in issues}, {"user"})
+        self.assertEqual(json.loads(completed.stdout)["user_file"]["path"], DEFAULT_USER_FILE)
+        self.assertNotIn(str(self.home), completed.stdout)
+
+    def test_a_missing_user_file_is_absent_whether_or_not_its_folder_exists(self):
+        self.commit_project_file(policy(network="web"))
+
+        for name, path in (
+            ("the folder exists", self.user_file),
+            ("the folder is missing", self.folder / "missing" / "deeper" / "policy.json"),
+        ):
+            with self.subTest(name):
+                output = self.resolved(self.run_policy(rev="HEAD", user_file=path))
+
+                self.assertEqual(output["user_file"], {"path": str(path), "present": False})
+                self.assertEqual(output["network"], {"value": "web", "source": "project"})
 
     def test_each_distinct_problem_in_a_file_is_reported(self):
         content = '{"review": {"network": "web", "reviewers": 3, "max_reviews": {"security": 9}}}'
