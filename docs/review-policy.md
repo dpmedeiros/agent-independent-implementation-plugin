@@ -1,8 +1,8 @@
 # Review policy files
 
-A review policy file sets two things for a project or a person: whether reviewers may read the web themselves, and how many reviews of each type a piece of work may have. A script, the resolver, reads the files and reports the value of each setting and where it came from. The coordinator, the agent that runs the work and starts reviewers, runs it before it starts or reuses a reviewer, as [Code Review](../skills/code-review/SKILL.md) describes.
+A review policy file sets three things for a project or a person: whether reviewers may read the web themselves, how many reviews of each type a piece of work may have and how much a fix's evals may spend. A script, the resolver, reads the files and reports the value of each setting and where it came from. The coordinator, the agent that runs the work and starts reviewers, runs it before it starts or reuses a reviewer, as [Code Review](../skills/code-review/SKILL.md) describes.
 
-Both files are optional. For a setting that no file sets, trusted prose policy still applies. Without that, the reviewer network policy is strict and each review type has a maximum of two.
+Both files are optional. For a setting that no file sets, trusted prose policy still applies. Without that, the reviewer network policy is strict, each review type has a maximum of two and the limit for a fix's evals is 5 US dollars.
 
 ## What the files control
 
@@ -10,6 +10,7 @@ Both files are optional. For a setting that no file sets, trusted prose policy s
 | --- | --- |
 | Network policy | **Strict:** the reviewer names each outside source it needs, and the coordinator finds and supplies it. **Web:** a reviewer may read the web itself. |
 | Maximum reviews | The most reviews of one type that a piece of work gets before the coordinator stops and asks. The types are design, implementation, integration and security. See [the review limit](../skills/independent-implementation/references/review.md#limit-review-rounds). |
+| Evals spending limit | The most a fix's evals may spend, in US dollars. The [improvement loop's evals for a fix](design/improvement-loop-automation.md#the-limit) will read it in a later build. Nothing reads it yet. |
 
 ## What the files cannot control
 
@@ -54,15 +55,19 @@ A file is one JSON object. Every key is optional, and `{}` is a valid file that 
 
 | Key | Type | Allowed values | Default | Effect |
 | --- | --- | --- | --- | --- |
-| `review` | object | the two keys below | none | Holds the settings. |
+| `review` | object | the two keys below | none | Holds the review settings. |
 | `review.network` | string | `"strict"`, `"web"` | `"strict"` | The network policy. |
 | `review.max_reviews` | object | the four keys below | none | Holds the maximums. |
 | `review.max_reviews.design` | whole number | 1 to 6 | 2 | Maximum design reviews. |
 | `review.max_reviews.implementation` | whole number | 1 to 6 | 2 | Maximum implementation reviews. Ordinary code review counts here. |
 | `review.max_reviews.integration` | whole number | 1 to 6 | 2 | Maximum integration reviews. |
 | `review.max_reviews.security` | whole number | 1 to 6 | 2 | Maximum security reviews. |
+| `evals` | object | the key below | none | Holds the eval settings. It sits beside `review`, not inside it. |
+| `evals.max_cost_usd` | whole number | 1 to 100 | 5 | The most a fix's evals may spend, in US dollars. Nothing reads it yet. |
 
 Unknown keys, repeated keys, `null`, `true`, `false`, numbers with a decimal point such as `2.0` and numbers written as strings are all invalid. A file must be UTF-8 without a byte order mark and at most 65,536 bytes.
+
+A plugin version older than 0.23.3 does not know `evals` and calls a file that has it invalid. Set the key only after the plugin is updated, everywhere the file is read.
 
 A maximum is not a target. A second review still happens only when [the review procedure](../skills/independent-implementation/references/review.md#resolve-findings-and-re-review) calls for one.
 
@@ -101,7 +106,7 @@ If anything the resolver reads is invalid, it uses nothing from either file. Eve
 
 The coordinator then uses the strict network policy and a maximum of two for every type, ignoring prose too, and tells you the issues. It does the same when it cannot identify the base revision.
 
-Using part of a broken file could loosen a rule: a misspelled key might have been the one meant to keep the policy strict. Discarding everything means a broken file never widens network access. It does reset each maximum to two, which is higher than a maximum of one that you meant to set.
+Using part of a broken file could loosen a rule: a misspelled key might have been the one meant to keep the policy strict. Discarding everything means a broken file never widens network access. It does reset each maximum to two, which is higher than a maximum of one that you meant to set. It also resets the evals limit to 5, which is higher than a lower limit that you meant to set.
 
 Fix the problem and run the resolver again. A fixed project file counts only once it is committed at the base revision.
 
@@ -142,6 +147,8 @@ The resolver writes no files. It runs Git without your system or user Git config
 | `max_reviews` | One entry for each of `design`, `implementation`, `integration` and `security`. |
 | `max_reviews.TYPE.value` | The maximum, 1 to 6. |
 | `max_reviews.TYPE.source` | `project`, `user` or `default`. |
+| `evals.max_cost_usd.value` | The most a fix's evals may spend in US dollars, 1 to 100. Nothing reads it yet. |
+| `evals.max_cost_usd.source` | `project`, `user` or `default`. |
 | `project_file.path` | The path looked for in the repository. |
 | `project_file.rev` | The `--rev` value as given, or `null` without one. |
 | `project_file.commit` | The full ID of the commit it resolved to, or `null`. |
@@ -179,6 +186,12 @@ Here the project file holds `{"review": {"network": "strict", "max_reviews": {"s
     "security": {
       "value": 3,
       "source": "project"
+    }
+  },
+  "evals": {
+    "max_cost_usd": {
+      "value": 5,
+      "source": "default"
     }
   },
   "project_file": {
@@ -223,6 +236,12 @@ Here the user file holds `{"review": {"netwrok": "web"}}`. The valid project fil
       "source": "default"
     }
   },
+  "evals": {
+    "max_cost_usd": {
+      "value": 5,
+      "source": "default"
+    }
+  },
   "project_file": {
     "path": ".agents/independent-implementation.json",
     "rev": "main",
@@ -256,9 +275,11 @@ Words in capitals stand for the part that varies.
 | `The top level must be a JSON object.` | The file is a list, string, number or `null`. | Wrap the settings in `{"review": {}}`. |
 | `"review" must be a JSON object.` | `review` has another type. | Give it an object. |
 | `"max_reviews" must be a JSON object.` | One number or a list was given for all types. | Give each type its own key. |
-| `NAME has the unknown key "KEY".` | A typo or an unsupported setting. `NAME` is `The top level`, `"review"` or `"max_reviews"`. | Correct or remove the key. |
+| `"evals" must be a JSON object.` | `evals` has another type. | Give it an object. |
+| `NAME has the unknown key "KEY".` | A typo or an unsupported setting. `NAME` is `The top level`, `"review"`, `"max_reviews"` or `"evals"`. | Correct or remove the key. |
 | `"network" must be "strict" or "web".` | Another value, including `"Web"`. | Use one of the two in lower case. |
 | `The maximum for "TYPE" must be a whole number from 1 to 6.` | Out of range, or not a whole number. | Use 1 to 6 without quotes or a decimal point. |
+| `"max_cost_usd" must be a whole number from 1 to 100.` | Out of range, or not a whole number. | Use 1 to 100 without quotes or a decimal point. |
 
 ### With the repository or the project file
 
@@ -334,7 +355,7 @@ You need not copy conditions that Code Review already applies, such as staying s
 
 ## Limits and non-goals
 
-- The files hold only these two settings. They do not choose reviewers or models, grant tools or credentials, or require a review.
+- The files hold only these three settings. They do not choose reviewers or models, grant tools or credentials, or require a review.
 - The resolver does not enforce anything. The host enforces a reviewer's tools, and the coordinator follows the result.
 - It does not count reviews. The work record holds the count.
 - A maximum cannot be lower than 1 or higher than 6. To require no review, set that in your review requirements, not here.

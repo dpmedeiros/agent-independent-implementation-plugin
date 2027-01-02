@@ -22,7 +22,7 @@ REVIEW_TYPES = ("design", "implementation", "integration", "security")
 
 
 def parse(content):
-    """Return the settings in one file, keyed "network" or by review type, and a list of its problems."""
+    """Return the settings in one file, keyed "network", "max_cost_usd" or by review type, and a list of its problems."""
     settings, problems = {}, []
 
     def unique_keys(pairs):
@@ -47,8 +47,8 @@ def parse(content):
     except (ValueError, RecursionError) as error:
         return settings, [f"The file is not valid UTF-8 JSON without a byte order mark: {error}."]
 
-    review = members(document, "The top level", ("review",))
-    review = members(review.get("review", {}), '"review"', ("network", "max_reviews"))
+    top = members(document, "The top level", ("review", "evals"))
+    review = members(top.get("review", {}), '"review"', ("network", "max_reviews"))
 
     if "network" in review:
         if review["network"] in NETWORKS:
@@ -61,6 +61,14 @@ def parse(content):
             settings[key] = value
         else:
             problems.append(f'The maximum for "{key}" must be a whole number from 1 to 6.')
+
+    evals = members(top.get("evals", {}), '"evals"', ("max_cost_usd",))
+    if "max_cost_usd" in evals:
+        value = evals["max_cost_usd"]
+        if type(value) is int and 1 <= value <= 100:
+            settings["max_cost_usd"] = value
+        else:
+            problems.append('"max_cost_usd" must be a whole number from 1 to 100.')
 
     return settings, problems
 
@@ -166,6 +174,7 @@ def main():
         "status": "invalid" if issues else "resolved",
         "network": resolve("network", "strict"),
         "max_reviews": {review_type: resolve(review_type, 2) for review_type in REVIEW_TYPES},
+        "evals": {"max_cost_usd": resolve("max_cost_usd", 5)},
         "project_file": {"path": PROJECT_FILE, "rev": arguments.rev, "commit": commit, "present": project_present},
         "user_file": {"path": reported_user_path, "present": user_present},
     }
