@@ -5968,11 +5968,11 @@ def filled_discard_command(command, repo, branch):
 
 
 def change_step_parts():
-    """Return section 4 without its instruction list for change subagents, and that list."""
+    """Return section 4 without its rule list for the roles that write, and that list."""
     section = prompt_section(4)
-    listed = re.search(r"(?ms)^Instructions for each change subagent.*?(?=\n\s*\n(?!\s*- )|\Z)", section)
+    listed = re.search(r"(?ms)^Rules for every role that writes.*?(?=\n\s*\n(?!\s*- )|\Z)", section)
     if not listed:
-        raise AssertionError("section 4 has no instruction list for change subagents")
+        raise AssertionError("section 4 has no rule list for the roles that write")
     return section[:listed.start()] + section[listed.end():], listed.group(0)
 
 
@@ -5991,12 +5991,15 @@ class PromptContentTests(unittest.TestCase):
         return [paragraph for paragraph in self.paragraphs if all(needle in paragraph for needle in needles)]
 
     def test_given_the_prompt_when_read_then_authoring_follows_this_plugins_skill_and_guide(self):
-        # A75, and A95: the clone the guide is read from is identified by that file, not by its directory name.
+        # A75: without the skill, the guide is the installed plugin's. A role without the Skill tool can read it there,
+        # and another repo's clone doesn't hold it.
+        guide = "guides/independent-implementation/SKILL_AUTHORING.md"
+        self.assertTrue((PLUGIN_ROOT / guide).is_file(), f"{guide} does not exist")
         fallback = [unit for unit in text_units(prompt_section(4))
                     if "independent-implementation:skill-authoring" in unit
-                    and "guides/independent-implementation/SKILL_AUTHORING.md" in unit
-                    and re.search(r"clone\b[^.]*\b(contains|holds|has)\b", unit)]
-        self.assertTrue(fallback, "no instruction names the skill, its guide fallback and the clone holding the guide")
+                    and any(guide in sentence and "`plugin_root`" in sentence for sentence in sentences_in(unit))
+                    and re.search(r"(?i)review step\b[^.]*\bskip", unit)]
+        self.assertTrue(fallback, "no instruction names the skill and, as its fallback, the guide under plugin_root")
         for retired in ("harness-gate", "llm-harness-md-files"):
             self.assertNotIn(retired, self.text)
 
@@ -6051,7 +6054,7 @@ class PromptContentTests(unittest.TestCase):
         self.assertIsNone(re.search(r"commit\s+(-a\b|-am\b|--all\b)", self.text), "the prompt commits with -a")
         self.assertIsNone(re.search(r"diff origin/main", self.text), "a diff without --cached is still prescribed")
 
-    def test_given_the_prompt_when_read_then_the_change_subagent_gets_a_baseline_and_absolute_test_paths(self):
+    def test_given_the_prompt_when_read_then_the_writing_roles_get_a_baseline_and_absolute_test_paths(self):
         # A71
         self.assertTrue(self.paragraphs_with("baseline"), "no paragraph asks for a baseline test run")
         self.assertRegex(self.text, r"-s <worktree>/tests|-s \S*/tests", "the test command has no absolute -s path")
@@ -6156,11 +6159,11 @@ class PromptContentTests(unittest.TestCase):
         tests_bullet = " ".join(unit for unit in units if unit.startswith("- Tests are advisory inside this sandbox."))
         with self.subTest("step 1 deletes nothing"):
             self.assertNotIn("clean -fd", steps["1."])
-        with self.subTest("the change subagent's first step"):
+        with self.subTest("a writing role's first step"):
             self.assertEqual(second_bullet,
                              "- Start with `git -C <worktree> clean -fd`, which deletes what earlier test runs left "
                              "behind. Everything earlier rounds changed is staged.")
-        with self.subTest("the change subagent's test runs"):
+        with self.subTest("a writing role's test runs"):
             self.assertIn("the baseline failures you were given. Before each test run, run `git -C <worktree> add -A`; "
                           "after it, run `git -C <worktree> clean -fd` to delete what the tests left behind. ",
                           tests_bullet)
@@ -6201,7 +6204,7 @@ class PromptContentTests(unittest.TestCase):
                     and re.search(r"(?i)\b(unmodified|unchanged|before)\b", unit)]
         self.assertTrue(baseline, "the orchestrating agent isn't told to run the baseline before the first change")
 
-    def test_given_the_change_subagent_instructions_when_read_then_only_the_covering_test_files_are_run(self):
+    def test_given_the_writing_rules_when_read_then_only_the_covering_test_files_are_run(self):
         _, instructions = change_step_parts()
         # What the orchestrating agent runs isn't an instruction to the subagent, so only that clause is dropped.
         sentences = [ORCHESTRATOR_RUNS.sub("", sentence) for sentence in sentences_in(instructions)]
@@ -6249,9 +6252,10 @@ class PromptContentTests(unittest.TestCase):
         with self.subTest("a review is left"):
             fixing = [unit for unit in units
                       if re.search(r"(?i)\bfail", unit) and re.search(r"(?i)\bbaseline\b", unit)
-                      and re.search(r"(?i)\b(new|another|fresh)\b[^.]*\bchange subagent\b", unit)
+                      and re.search(r"(?i)\bnew failures\b", unit)
+                      and re.search(r"\bfixer\b", unit) and "test writer" in unit
                       and re.search(r"(?i)\breview", unit)]
-            self.assertTrue(fixing, "new failures aren't sent to a new change subagent and reviewed again")
+            self.assertTrue(fixing, "new failures aren't sent to the test writer or a fixer and reviewed again")
         with self.subTest("the rerun after the fix"):
             reruns = [sentence for sentence in sentences_in(orchestrator)
                       if RUNS_TESTS.search(sentence) and re.search(r"(?i)\b(only|just)\b", sentence)

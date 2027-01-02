@@ -4,8 +4,8 @@
 parked draft](improvement-loop-merging.md). Three design reviews and three security reviews were used on earlier texts,
 and this text is corrected for the third of each. A security review of these corrections passed; the design corrections had no further review.
 Approved by the maintainer on 2027-01-02 ("Approve as recommended"), with the six decisions at the end decided as
-recommended. Nothing here is built yet. The maintainer also decided that day: "I think we postpone transcript replay
-until we truly find a need for it".
+recommended. Builds 1 and 2 are built, in 0.23.3 and 0.23.4; build 3 isn't. The maintainer also decided that day:
+"I think we postpone transcript replay until we truly find a need for it".
 
 Written from `loop/` at `f277508` (0.23.2), for row 13 of [the roadmap](improvement-loop-roadmap.md#releases). It builds
 on [the reduced design](improvement-loop-reduction.md), whose other rules stand. Everything is a proposal unless it is

@@ -18,8 +18,8 @@ RULES = {
         "When Claude Code refused something that bears on a problem, say in `evidence`, in generic words, what it "
         "refused and any route the refusal or the user named, and say the same in the lesson."),
 }
-HANDOFF = ("Give each change subagent and each reviewer subagent, word for word, section 3's rules about refusals, "
-           "and tell the reviewer that a change which breaks them is a blocking finding.")
+HANDOFF = ("Give each subagent, word for word, section 3's rules about refusals, and tell each reviewer that a change "
+           "which breaks them is a blocking finding.")
 LESSON = ("When Claude Code refused something that bears on the problem, the lesson also says what it refused and "
           "any route the refusal or the user named.")
 SUPERSEDED = ("unless the refusal itself names that route.",
@@ -42,11 +42,11 @@ def section(text, number):
 
 
 def orchestrator_steps(text):
-    """Return section 4 without the instruction list that the orchestrating agent hands to change subagents."""
+    """Return section 4 without the rule list that the orchestrating agent hands to the roles that write."""
     steps = section(text, 4)
-    listed = re.search(r"(?ms)^Instructions for each change subagent.*?(?=\n\s*\n(?!\s*- )|\Z)", steps)
+    listed = re.search(r"(?ms)^Rules for every role that writes.*?(?=\n\s*\n(?!\s*- )|\Z)", steps)
     if not listed:
-        raise AssertionError("section 4 has no instruction list for change subagents")
+        raise AssertionError("section 4 has no rule list for the roles that write")
     return steps[:listed.start()] + steps[listed.end():]
 
 

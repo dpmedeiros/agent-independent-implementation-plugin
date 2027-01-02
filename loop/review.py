@@ -209,10 +209,18 @@ def tests_of(note: dict) -> dict | None:
     return {"ran": None, "result": result} if result else None
 
 
+def eval_names(value: object) -> list[str] | None:
+    """Return a fix note's `evals`, or None when it isn't a list of texts, which differs from an empty list."""
+    if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
+        return None
+    return [name[:FILE_CHARACTERS] for name in value[:RAW_ENTRIES]]
+
+
 def fix_note_from(note: object, number: int) -> dict | None:
     """Return a fix run's note as the loop uses it, or None when it is no valid note for item `number` (K39): an
     object whose `item` is that number, as a whole number and no other type, and whose `verdict` is `note-only` or
-    `changed`. `reason` is one plain line cut to 300 characters, or None; `branch` and `tests` are text or None.
+    `changed`. `reason` is one plain line cut to 300 characters, or None; `branch`, `tests` and `no_failing_test` are
+    text or None; `evals` is as `eval_names` returns it.
     `findings` only says whether the note held any, since a fix note makes and joins no other item. `suggestions` is
     the note's list as `stored_suggestions` keeps it, for `checked_suggestions`."""
     if not isinstance(note, dict) or not loop_state.is_integer(note.get("item")) or note["item"] != number:
@@ -223,6 +231,8 @@ def fix_note_from(note: object, number: int) -> dict | None:
     cleaned = loop_state.sanitize(reason).strip()[:REASON_CHARACTERS].strip() if isinstance(reason, str) else ""
     return {"verdict": note["verdict"], "branch": text_field(note.get("branch"), 200), "reason": cleaned or None,
             "tests": text_field(note.get("tests"), TESTS_CHARACTERS), "findings": "findings" in note,
+            "evals": eval_names(note.get("evals")),
+            "no_failing_test": text_field(note.get("no_failing_test"), TESTS_CHARACTERS),
             "suggestions": stored_suggestions(note.get("suggestions")) or []}
 
 
@@ -526,11 +536,12 @@ def take_diagnosis(target: dict, entry: Resolved, state: Path) -> None:
     loop_state.finish(target, before)
 
 
-def attach(target: dict, branch: str, found: Inspected, tests: dict | None, onto: dict | None = None) -> None:
-    """Give an item the branch a fix run made for it, with `onto`, the target the run started from (see
+def attach(target: dict, branch: str, found: Inspected, note: dict, onto: dict | None = None) -> None:
+    """Give an item the branch a fix run made for it, with what its `note` says of tests and evals, and `onto`, the target the run started from (see
     loop.state.target_of)."""
     before = loop_state.snapshot(target)
-    target["change"] = loop_state.new_change(branch, found.sha, found.date, tests)
+    target["change"] = loop_state.new_change(branch, found.sha, found.date, tests_of(note), note["evals"],
+                                             note["no_failing_test"])
     if onto:
         target["change"]["target"] = onto
     target["pr"] = None  # A pull request recorded before this fix was for an earlier one.
@@ -723,7 +734,7 @@ def apply_fix(state_dir: Path, number: int, repo: Repo, note: dict, staged: dict
         if repo.key not in run_transactions(state_dir, commands):
             return record_fix(item, NOT_KEPT_REFUSED)
         log_dropped(state_dir, suggestions.merge_fix_note(item, listed))
-        attach(item, branch, inspected[(repo.key, branch)], tests_of(note), target)
+        attach(item, branch, inspected[(repo.key, branch)], note, target)
         return None
 
 

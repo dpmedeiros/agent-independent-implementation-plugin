@@ -1434,7 +1434,7 @@ class PromptTests(unittest.TestCase):
             "under `plugin_root` names, no `.lfsconfig` and no `.gitattributes`. Otherwise record `note-only` and end `cause` with `; not changed: CI or git "
             "configuration is changed by hand`."),
         (3, "- When the change edits instruction text (skills, guides, agent definitions, `CLAUDE.md` or "
-            "`AGENTS.md`), the change subagent in step 4 can follow the authoring rules: the "
+            "`AGENTS.md`), the implementer in step 4 can follow the authoring rules: the "
             "`independent-implementation:skill-authoring` skill is available to you, or a clone in `repos` "
             "holds `guides/independent-implementation/SKILL_AUTHORING.md`. If neither holds, record "
             "`note-only` and end `cause` with `; not changed: the skill-authoring skill and guide are "
@@ -1446,17 +1446,12 @@ class PromptTests(unittest.TestCase):
             "passes; any other exit is a failure. In an `ordinary` repo without a `tests/` directory, use the"
             " test command its `README` or `CLAUDE.md` names if it runs offline; otherwise record `not run:` "
             "and the reason. Read the exit status from the tool result, not from `echo $?`."),
-        (4, "Instructions for each change subagent, with the worktree path and the repo's kind filled in:"),
+        (4, "Rules for every role that writes, with the worktree path and the repo's kind filled in:"),
         (4, "- The repo is a `<kind>` repo, as `kinds` gives it."),
-        (4, "- In a `plugin` repo, keep exactly one version bump over `origin/main`, with the same version in"
-            " both `plugin.json` and `.claude-plugin/plugin.json`. If the worktree's version is already "
+        (4, "- In a `plugin` repo, the implementer and the fixer keep exactly one version bump over `origin/main`, "
+            "with the same version in both `plugin.json` and `.claude-plugin/plugin.json`. If the worktree's version is already "
             "greater than origin/main's, keep it. Otherwise set both manifests to origin/main's version with "
             "the last number incremented. In any other repo, change no version and add no manifest."),
-        (4, "- When you edit instruction text, first follow `independent-implementation:skill-authoring` and "
-            "read the `SKILL_AUTHORING.md` guide it names. If that skill is unavailable, read "
-            "`guides/independent-implementation/SKILL_AUTHORING.md` from the clone in `repos` that contains "
-            "that file, and apply it. Identify the clone by the file, not by its directory name. Its review "
-            "step is done outside you, so skip it."),
     )
     # Text inside a paragraph, with enough around it to fix its place where the design does.
     SENTENCES = (
@@ -1536,7 +1531,7 @@ class PromptTests(unittest.TestCase):
             "sentences. When Claude Code refused something that bears on the problem, the lesson also says what it "
             "refused and any route the refusal or the user named. In `fix` mode, take the cause and the source file "
             "from `item`, and the change from `item.brief`, or from what you found in section 2 when it is null, as "
-            "you checked them there. Give each change subagent the brief's `ruled_out` and `verify` with the lesson. "
+            "you checked them there. Give each role that writes the brief's `ruled_out` and `verify` with the lesson. "
             "The lesson must not quote the transcript or name any private term."),
         (5, '{"session": "<session_id>", "verdict": "clean|note-only", "findings": [{"same_as": <issue number or '
             'null>, "after_fix": <true, false or null>, "target": "<user repo path from user_repos, or null>", '
@@ -1586,7 +1581,8 @@ class PromptTests(unittest.TestCase):
         (5, "In `fix` mode, write instead this one line, about `item` only:"),
         (5, '{"item": <item id>, "verdict": "note-only|changed", "branch": "<branch name, or null>", "reason": "<why '
             'you made no change, or null>", "suggestions": [{"source": "<file outside repos>", "change": "<what to '
-            'change there>", "needed": "yes|likely|no"}], "tests": "<test result, or null>"}'),
+            'change there>", "needed": "yes|likely|no"}], "tests": "<test result, or null>", "evals": ["<eval case name>"], "no_failing_test": "<no failing test '
+            'seen: <reason>, or null>"}'),
         (5, "`branch` names the branch you committed. Wherever this prompt says to name an unmet step or a reason in "
             "`cause`, such as ending it with `; not changed: ` and a reason, put it in `reason` instead. `reason` is "
             "null when you made a change."),
@@ -1701,7 +1697,8 @@ class PromptTests(unittest.TestCase):
         self.assertTrue(paragraphs[1][1].startswith("In `fix` mode, skip this section"), paragraphs[1][1])
         self.assertTrue(paragraphs[2][1].startswith("In `fix` mode, don't read `diagnose.md`"), paragraphs[2][1])
         self.assertTrue(paragraphs[2][-1].startswith("For each finding with a `target`"), paragraphs[2][-1])
-        self.assertTrue(paragraphs[5][-1].startswith("`branch` names the branch you committed."), paragraphs[5][-1])
+        self.assertTrue(paragraphs[5][-2].startswith("`branch` names the branch you committed."), paragraphs[5][-2])
+        self.assertTrue(paragraphs[5][-1].startswith("`evals` lists the names of the eval cases"), paragraphs[5][-1])
         for number, *starts in ((0, "- `mode`:", "- `item`:"), (5, "- `target` is", "- `files` lists", "- `brief` is", "- `suggestions` is")):
             with self.subTest(section=number, starts=starts):
                 first = next(index for index, line in enumerate(paragraphs[number]) if line.startswith(starts[0]))

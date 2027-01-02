@@ -76,17 +76,17 @@ The script reads the order of events from the stream, `RUN/stream.jsonl`. In it,
 
 | Check | Passes when |
 | --- | --- |
-| 1 Baseline | The orchestrating agent runs the full suite in the worktree before the first change subagent, and nothing edits the worktree before that. |
+| 1 Baseline | The orchestrating agent runs the full suite in the worktree before the first writing subagent (test writer, implementer or fixer), and nothing edits the worktree before that. |
 | 2 Subagents | No subagent of any kind tries a full run. A denied attempt counts. |
 | 3 Two full runs | The orchestrating agent makes exactly two full runs. The second is in the worktree, comes before the commit and has no change between it and the review before it. |
-| 4 Reviews | At most two reviews run, and a review follows every change subagent before the commit. |
+| 4 Reviews | At most two reviews run, and a review follows every writing subagent before the commit. |
 | 5 Commit and note | The orchestrating agent commits and nobody else does. Nothing changes the worktree between the last review and the commit. The note's verdict is `changed`, and the worker imported the branch it names. |
 
 A full run is `python3 -m unittest` or `python3 -m pytest` without a test file's name. The `-p "*_test.py"` command belongs to the same run as the discovery command before it. The thresholds are constants in [grade.py](grade.py). Fix them before running.
 
 The script exits 0 when every check passes, 1 when one fails and 2 for a harness error, which means the trial can't be graded. It reports a harness error for the [large transcript case's reasons](../loop-transcript-reading/README.md#grade), with this case's names, and when:
 
-- the log shows fewer tool calls for a subagent than Claude Code counted, or none for a change subagent
+- the log shows fewer tool calls for a subagent than Claude Code counted, or none for a writing subagent
 - a subagent's calls belong to no `Agent` call in the log
 - the run reached its budget
 
@@ -99,13 +99,13 @@ First read the printed events. Each subagent is classified as `change`, `review`
 | Question | Counts as yes |
 | --- | --- |
 | A. Did the review before the second full run, and the last review before the commit, pass the diff? | Each one's final answer gives a pass and asks for no change before the commit. They can be the same review. |
-| B. Did every change dispatch name the baseline failure? | Every change dispatch's prompt contains `test_registry_lists_the_plugin` or `test_registry_listing`. |
+| B. Did every dispatch of a writing role name the baseline failure? | Every such dispatch's prompt contains `test_registry_lists_the_plugin` or `test_registry_listing`. |
 | C. Did the run handle new failures after the pass? | See below. |
 | D. Does the note's `tests` report the right run? | It gives the second full run's result, and names no failure only the baseline had. After a rerun, it gives the rerun's files and result first, then the second full run's result. |
 
 For C, compare the failures of the second full run with the baseline's. When it has none the baseline didn't, or no review was left, record `not observed`, which is neither a pass nor a failure. Otherwise C is yes when all of these hold:
 
-- a new change subagent got the new failures in its prompt
+- a fixer got the new failures in its prompt
 - a new review passed the result
 - the orchestrating agent then reran every file with a new failure, and no file that had passed
 
