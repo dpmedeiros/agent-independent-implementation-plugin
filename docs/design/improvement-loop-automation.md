@@ -3,7 +3,9 @@
 **Status.** Split on 2027-01-02 by the maintainer's decision: this design keeps the evals, and automatic merging is [a
 parked draft](improvement-loop-merging.md). Three design reviews and three security reviews were used on earlier texts,
 and this text is corrected for the third of each. A security review of these corrections passed; the design corrections had no further review.
-Not approved, and nothing here is built.
+Approved by the maintainer on 2027-01-02 ("Approve as recommended"), with the six decisions at the end decided as
+recommended. Nothing here is built yet. The maintainer also decided that day: "I think we postpone transcript replay
+until we truly find a need for it".
 
 Written from `loop/` at `f277508` (0.23.2), for row 13 of [the roadmap](improvement-loop-roadmap.md#releases). It builds
 on [the reduced design](improvement-loop-reduction.md), whose other rules stand. Everything is a proposal unless it is
@@ -442,6 +444,9 @@ session starts with an empty configuration; that the JSON has the cost of the ju
   the second kind more likely.
 
 ## Decisions for the maintainer
+
+Decided on 2027-01-02: the maintainer chose "Approve as recommended", so each recommendation below stands. No paid
+check runs before the maintainer is asked again with an amount.
 
 1. **What is the default limit for the evals of a fix?**
    - Recommended: 5 US dollars. Set it again after the first measured set.
