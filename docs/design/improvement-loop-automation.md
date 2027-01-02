@@ -1,13 +1,13 @@
 # Improvement loop: evals for each fix, and automatic merging
 
 **Status.** Proposed on 2027-01-02 from `loop/` at `f277508` (0.23.2), for rows 9 and 13 of [the
-roadmap](improvement-loop-roadmap.md#releases), which the maintainer chose to design together ("Design both
-together"). Revised on 2027-01-02 for the maintainer's requirements of that day. This revision has had no review. The
-earlier reviews, two of security and one of the design, covered the earlier text. Not approved, and nothing here is
-built. It builds on [the reduced design](improvement-loop-reduction.md), whose other rules stand: the loop never
-replaces a branch it pushed, writes a fixed pull request body, and trusts the repos the user added. O numbers are the
-[main design's](improvement-loop-redesign.md#162-decisions) and [Release 4's](improvement-loop-release-4.md); N numbers
-are [Release 5's](improvement-loop-release-5.md). Everything is a proposal unless it is marked decided.
+roadmap](improvement-loop-roadmap.md#releases), which the maintainer chose to design together ("Design both together").
+Revised three times on 2027-01-02. Two design reviews and two security reviews were used on earlier texts. The
+maintainer authorized one more of each for this text, and both are pending. Not approved, and nothing here is built. It
+builds on [the reduced design](improvement-loop-reduction.md), whose other rules stand: the loop never replaces a
+branch it pushed, writes a fixed pull request body, and trusts the repos the user added. O numbers are the [main
+design's](improvement-loop-redesign.md#162-decisions) and [Release 4's](improvement-loop-release-4.md); N numbers are
+[Release 5's](improvement-loop-release-5.md). Everything is a proposal unless it is marked decided.
 
 ## Why
 
@@ -31,38 +31,85 @@ The maintainer on 2027-01-02, which decides E1 to E5:
 >
 > Some of this may already be there and some of it may be part of independent implementation
 
+The second paragraph was replaced the same day. The maintainer learned that `improve review` and `improve fix` spend
+model tokens today and `improve ship` spends none, wrote "So maybe we should do it at the fix command then", and chose
+"At fix": "Evals run once the fix run ends, under the question fix already asks. Ship stays free of token spend." So
+spending stays in the commands that already spend.
+
+Two more answers that day changed E1 and E2. On the set of evals, which the design had as all of them: "Maybe we should
+target which evals get run to the fix since this could get unwieldy and expensive with time". The word is "maybe". The
+coordinator reads it as replacing the run of all evals, and so does this text ([decision
+4](#decisions-for-the-maintainer)). On tests: "Fixes writing tests: I was assuming we use independent-implementation
+skill for everything, which requires this". That is taken as the requirement.
+
 | Requirement | Met today by | What this design adds |
 | --- | --- | --- |
-| E1. The fix carries an eval or a test that shows it works. Decided | Tests, for code. The authoring guide asks for a case, but the fix run can't run one | [The fix's own case](#the-fixs-own-case) |
-| E2. The standard pass rate of 2 in 3, and no lower pass rate elsewhere. Decided | The threshold is in `evals/README.md`. Nothing applies it to a fix | [The pass rule](#the-pass-rule) |
-| E3. No eval before ship. Decided | No eval runs at all | [When evals run](#when-evals-run) |
+| E1. The fix run follows the plugin's implementation procedure, so the fix carries a test or an eval that shows it works. Decided | Only its review follows the plugin's rules, since 0.23.2. One subagent makes the whole change, and nothing tells it to write a test | [How the fix run makes the change](#how-the-fix-run-makes-the-change) |
+| E2. The standard pass rate of 2 in 3, and no lower pass rate in the evals that bear on the fix. Decided, but for the set | The threshold is in `evals/README.md`. Nothing applies it to a fix | [Which cases run](#which-cases-run), [the pass rule](#the-pass-rule) |
+| E3. Evals run in `improve fix`, and ship spends nothing. Decided | No eval runs at all | [When evals run](#when-evals-run) |
 | E4. A limit from the repo's policy, else the user's, else a default. Decided | The review policy files, for reviews only | [The limit](#the-limit) |
-| E5. Ship fails provisionally, unless the user overrides it. Decided | Ship fails only on tests, scans and git | [A provisional failure](#a-provisional-failure) |
+| E5. Ship fails provisionally, unless the user overrides it. Decided | Ship fails only on tests, scans and git | [A held fix](#a-held-fix) |
 | R2. The loop merges only in a repo the user opted in. Decided | Nothing merges | [`ship = "merge"`](#2-the-setting) |
 | R3. Before a merge, a fresh Claude review in its own run reads the exact commit. Anything but a clean pass leaves the pull request open. Decided | Only the fix run's own reviewers | [The merge reviews](#3-the-merge-reviews) |
 | R4. The owner sees the diff of a change to hooks, permissions or settings before a merge. Decided | Every pull request waits | [What the loop may merge](#what-the-loop-may-merge) |
 | R5. A rule for a repo without CI | Open on the roadmap | [What must pass](#what-must-pass) |
 
-Four terms. The **prepared commit** is the one commit that ship makes, tests and pushes for a fix. The **target** is
+Three terms. The **prepared commit** is the one commit that ship makes, tests and pushes for a fix. The **target** is
 the branch the fix goes to, usually the default branch. A **guidance change** changes a `.md` file that the plugin
-loads: one in a folder other than `docs/`, `tests/`, `evals/` and hidden folders. A **runnable case** is an eval the
-loop can run by itself, defined in [section 1](#which-cases-run).
+loads: one in a folder other than `docs/`, `tests/`, `evals/` and hidden folders.
 
-**The whole flow on `merge`,** all in the one `improve fix <id>` command that the user confirmed: the fix run; ship's
-scan, rebase, prepared commit and tests, as today; the evals on that commit; ship's push and draft pull request, as
-today; two merge reviews of that commit; the merge; ship's marketplace pin and plugin upgrade. On `prepare` and `pr`
-the flow ends at the pull request, and on `prepare` all of it after the fix run waits for `improve ship`. Every stop
-between the push and the merge leaves an open pull request, so there is no state to resume.
+**The whole flow on `merge`,** all in the one `improve fix <id>` command that the user confirmed: the fix run; a rebase
+onto the newest target; the evals; ship's scan, tests, push and draft pull request, as today; two merge reviews; the
+merge; ship's marketplace pin and plugin upgrade. On `pr` it ends at the pull request. On `prepare` it ends after the
+evals, and `improve ship` does the rest later. Every stop between the push and the merge leaves an open pull request, so
+there is no state to resume.
 
-## 1. Evals in ship
+## 1. Tests and evals in `improve fix`
 
-### The fix's own case
+### How the fix run makes the change
 
-"Write evals and/or tests (I'm sure we already write tests for code) in the appropriate repo to validate that the fix
-actually works". Tests for code stay as they are. For a guidance change the fix run now also writes a new eval case in
-the repo of the fix. `loop/prompt.md` says so, and points to [Evaluate guidance
-changes](../../guides/independent-implementation/SKILL_AUTHORING.md#evaluate-guidance-changes), which already asks for
-it. The fix run can't run the case. Its reviewers read it with the rest of the diff.
+"I was assuming we use independent-implementation skill for everything, which requires this". The fix run's agent
+becomes the coordinator of [Implement one
+behavior](../../skills/independent-implementation/references/implement-behavior.md#implement-one-behavior). It reads
+that procedure, [acceptance testing](../../skills/independent-implementation/references/acceptance-testing.md) and the
+[engineering handoffs](../../skills/independent-implementation/references/engineering-roles.md) under `plugin_root`, as
+it reads the review files since 0.23.2. They replace the prompt's own change steps:
+
+1. A test writer writes the test, and the coordinator sees it fail for the expected reason.
+2. A separate implementer makes the change. Later corrections go to a fixer.
+3. The reviews follow, as today.
+
+**What stays in the prompt,** because only the loop needs it: the rules about refusals for every subagent, word for
+word; the lesson in place of the transcript; the worktree and its cleaning; staging and diffs by the coordinator; the
+byte-for-byte check before the commit; the version bump, now the implementer's; tests as advice in the sandbox; and no
+full suite between reviews.
+
+**A guidance change** gets a new eval case in its repo, as [Evaluate guidance
+changes](../../guides/independent-implementation/SKILL_AUTHORING.md#evaluate-guidance-changes) asks. The test writer
+writes it, not the implementer: the procedure gives "a harness that exercises the behavior" to the test writer, and the
+instruction file to the implementer. It doesn't name eval cases, so this is a reading. The case can't run in the
+sandbox. Acceptance testing lets a blocked check wait for "the first runnable revision", and [the evals after the
+run](#the-pass-rule) are that: they show that the case fails without the fix.
+
+**What a headless run in a sandbox can't do:**
+
+| The procedure asks for | The fix run |
+| --- | --- |
+| An answer from the owner: an unclear requirement, a disputed expectation, more scope, a new dependency | Makes no change. The note names the step, as for a review's question today |
+| The failing test before any production edit | Does it where the test can run. Where the sandbox stops it, the run goes on and `tests` says `no failing test seen: <reason>`. This is an exception to the procedure |
+| The saved role and model, from `get-agent-args` | Runs the lookup. When it fails, the packaged role with its own model, since nobody can approve a substitute. The test writer runs on Sonnet, the procedure's default |
+| A separate acceptance author and a frozen suite, for nearly every change of behavior | Does it, unless you allow one test writer for both ([decision 11](#decisions-for-the-maintainer)) |
+| Skills of other plugins, such as the reduction review | Goes on without them, as the procedure allows |
+
+**What it costs.** Today a fix takes 2 subagents, one for the change and one reviewer, and a third for a security
+review. Then it takes 4 or 5: a test writer, an acceptance author, an implementer and the reviewers. A blocking finding
+adds a fixer and a second review, as it adds 2 today, and a test writer when no test shows the failure. The dollars and
+the time aren't measured, and a fix run is stopped after an hour.
+
+**What enforces it.** The prompt, and the reviewers, who get the failing result with the diff. Ship doesn't: it passes a
+repo without tests, and it can't tell a good reason from a bad one ([decision 5](#decisions-for-the-maintainer)).
+
+### The form of a new case
 
 **The safe form.** A model wrote the case, and the case decides what an eval session may use. So the loop runs it
 without a person only in one narrow form, which it checks from the files. It is the runner's second format, `prompt.md`
@@ -82,71 +129,90 @@ runner's kinds are `regex`, `tool_order`, `tool_used`, `file_exists`, `llm` and 
 The others need more fields to check, so they wait. What remains is a model's text that drives a session which can
 read. That is what the changed guidance is too, so the case adds no new kind of exposure.
 
-A fix whose lesson needs a shell or a scaffold writes an ordinary `case.yaml`, and one that has to change an existing
-case changes it. A person runs those. A mechanical edit, which the authoring guide exempts from evals, brings no case
-and so fails provisionally. The user overrides it, since the loop has no check for "mechanical" but the model's word.
+When the lesson needs a shell or a scaffold, the case is an ordinary `case.yaml`. A person runs it.
 
 ### Which cases run
 
-"All evals" can only mean those that run unattended. In a plugin repo they are:
+"Maybe we should target which evals get run to the fix since this could get unwieldy and expensive with time". The set
+is:
 
 - the fix's own new cases, in the safe form;
-- each `evals/<name>/case.yaml` of the base that has no `scaffold_script` and whose `allowed_tools` name none of
-  `Bash`, `Write`, `Edit`, `WebFetch` or an MCP tool. This is a search of the text. When it can't tell, the case isn't
-  runnable.
+- the cases that the fix run's reviewers name as applying. The prompt already has each reviewer name them. The note gets
+  a list for them, `evals`, in place of the words `evals not run: ` in `tests`, which are cut at 500 characters.
 
-In this repo 7 of 29 cases qualify. These can't run unattended: the other 22; the 73 replays under `.agents/evals/`,
-which need an agent without the answers, a hand-made harness and a grader; `evals/cases.json`, which a person judges;
-and `evals/prompts/`, which has a runner and scoring of its own. Evals run in plugin repos only.
+A name counts only when it is exactly a folder in `evals/` of the base, so it can't be a pattern, an option or a path. A
+named case runs when it is in the safe form, or is a `case.yaml` without `scaffold_script` whose `allowed_tools` name
+none of `Bash`, `Write`, `Edit`, `WebFetch` or an MCP tool. This is a search of the text. When it can't tell, the case
+doesn't run. In this repo 7 of 29 cases qualify.
 
-**When the change can't be evaluated here.** Evals start only when `checks.merge_status` answers `ready` for everything
-between the merge base and the prepared commit. Every hook and script that an eval loads is then the base's own.
+**A named case that can't run unattended** holds nothing. That is any other one, a replay under `.agents/evals/`
+included. `improve fix`, `improve show` and the pull request say that a person has to run it. On `merge` the merge
+review is then `incomplete`, so the pull request stays open.
+
+A case whose files the fix edits needs no rule of its own: an edited case is never `ready`, as the next paragraph says.
+
+**What is lost.** A case that nobody named isn't run, so a fix can break it unseen, an earlier fix's own case included.
+The choice is a model's. In a merge the reviewers look at it again, since `review.md` asks for the evals that apply.
+
+**When a change can't be evaluated here.** Evals run only for a guidance change for which `checks.merge_status` answers
+`ready`, for everything between the merge base and the fix's commit. Every hook and script that an eval loads is then
+the base's own. The merge base is taken with the item's stored `target.base`, or with the default branch when it has
+none, as `checks.evaluate_within` takes it. It is never the commit's parent, since a fix can hold several commits.
 `merge_status` gets two changes:
 
 - a new kind: a new eval case in the safe form, in a plugin repo;
 - a new condition: an edit to a file whose frontmatter has `allowed-tools` or `hooks` waits, even when the frontmatter
   is unchanged, because the new text would be read with those tools or hooks.
 
-A guidance change that isn't `ready`, such as one that also changes a script, adds a reference file or brings a
-`case.yaml`, gets no eval. Ship goes on and says why, and the loop never merges it ([decision
-5](#decisions-for-the-maintainer)).
+Two kinds of fix get no eval and aren't held. Each has a fixed line in place of a result, and the loop never merges
+either ([decision 5](#decisions-for-the-maintainer)):
+
+- a guidance change that isn't `ready`, such as one that also changes a script, adds a reference file, brings a
+  `case.yaml` or edits an existing case;
+- a change to another `.md` file outside `docs/` and `tests/` that no plugin loads: `CLAUDE.md`, `AGENTS.md` and
+  `.claude/skills/` in any repo, a plugin's own root `CLAUDE.md` included, and `SKILL.md` in a skill repo.
 
 ### When evals run
 
-"Don't do this until ship is run". A fix run starts no eval in any mode. They run in `improve ship`, and on `pr` and
-`merge` in the ship step at the end of `improve fix`. Their place in ship's order is after the squash, the rebase and
-ship's own tests, which cost nothing, and before the push. So a failure stops the push, and the evidence is for the
-commit that is pushed. The base is the prepared commit's parent, which is the target just fetched.
+Right after the fix run has kept a fix, in every mode, under the same question and the same run lock. `improve ship`
+starts no model run and asks nothing.
 
-Each start needs a yes, as every model run does (O70). `improve fix` has its question. `improve ship` gets one, before
-it starts, when a fix may need evals: `Run the evals of #12 and #14, for up to 5 US dollars each (the default)? [y/N]`.
-A no leaves those fixes as they are and ships the others. When the limit read after the fetch differs, the lower one
-holds.
+**Which commit.** A fix run works on the checkout as last fetched, so its base can be old. When evals will run, the
+loop first calls `rebase_fix`, which fetches the target and moves the fix onto it, as `improve fix <id> --rebase` does.
+It costs nothing. When it can't, offline or for a conflict, the fix stays as it is. The evals run on the fix's commit
+after that, in every mode, with its merge base as "before".
+
+**When the target moves later.** `change.gate` stores the tree that was evaluated. Ship compares it with the tree of its
+prepared commit. When they differ, the evidence is for an older base: ship goes on, and its line, `improve show` and the
+pull request say `on an older base`. Ship runs nothing again. A merge needs the same tree. A clean `improve fix <id>
+--rebase` keeps the result and starts no eval, since it asks nothing and spends nothing today. `improve fix <id>
+--evals` runs them again.
+
+**What the move costs.** Ship's own tests come after the evals, so a fix can pay for evals and then fail its tests.
 
 ### The pass rule
 
 [The eval guide](../../evals/README.md#evaluate-independent-implementation) says "at least two successes in three
 trials" for each case. A run is a success when all its graders pass. A case passes with 2 successes in 3 runs.
 
-1. **After.** One command runs all runnable cases on the prepared commit. The fix's own cases must pass.
-2. **Before.** One command runs, on the base, the fix's own cases and the base's cases that didn't pass in step 1. An
-   own case must not pass there: one that passes without the fix doesn't show that the fix works. Each other case must
-   not pass there either, or the fix made it worse.
+The loop runs two steps, the second only when the fix's own cases pass in the first:
 
-"Lower the pass rate across the board" is read here as: no case that passed before stops passing. This is the
-coordinator's and this design's reading. It makes a full run on the base unnecessary, because a case that passes after
-the fix can't have become worse. So the base is run only for the cases whose "before" can change the answer, and the
-answer is the same as with both full runs. Nothing has to be stored for reuse either ([decision
-4](#decisions-for-the-maintainer)). When an own case fails in step 1, step 2 doesn't start.
+1. **With the fix:** the own cases and the named ones. Each own case must pass.
+2. **On the base:** the own cases, and the named ones that didn't pass in step 1. None may pass there. An own case that
+   passes without the fix doesn't show that the fix works, and a named case that does was made worse by it.
 
-**False alarms.** Three runs are few. If each of 7 cases succeeds in 95% of its runs, all 7 pass 95% of the time, and
-at 90% only 82% of the time. The rest are failures that the fix didn't cause.
+"Lower the pass rate across the board" is read here as: none of these cases stops passing. This is the coordinator's and
+this design's reading. A named case that passes with the fix needs no run on the base. **A smaller drop isn't seen:** a
+case that falls from 3 of 3 to 2 of 3 counts as no worse ([decision 4](#decisions-for-the-maintainer)).
+
+**False alarms.** Three runs are few. A case that succeeds in 90% of its runs fails this rule in about 3 of 100
+sets by chance, and one at 80% in about 10 of 100.
 
 ### How they run
 
-Each step uses `ship_worktree` for a new worktree, never the one that ship's tests ran in. The loop deletes every other
-case from its `evals/`, and copies the fix's own cases into the one of the base. Then it starts, with
-`worker.run_claude`:
+The steps use two worktrees from `ship_worktree`, one of the fix's commit and one of the base. Before each step the loop
+leaves only that step's cases in `evals/`, and it copies the fix's own cases into the worktree of the base. Then it
+starts, with `worker.run_claude`:
 
 ```
 claude plugin eval <worktree> --runs 3 --ablation none --model <model> --judge-model opus
@@ -161,11 +227,11 @@ claude plugin eval <worktree> --runs 3 --ablation none --model <model> --judge-m
 - The loop reads the successes of each case from the JSON and doesn't rely on `--threshold`, which compares a score.
   A case with fewer than 3 finished runs counts as stopped at the limit.
 - `--disallow-tools` takes the names of built-in tools, so it can't name the tools of an MCP server. Whether the user's
-  own servers, hooks and allow rules reach an eval session isn't known. No eval runs until [the first check for build
-  1](#verify-first) shows that they don't.
-- `run_claude` gives it the time limit, the process-group kill, the no-push environment and the line in `costs.jsonl`.
-  It needs an open log, a run directory and the run lock. `attempt` and `ship_ready` get none of them today, so `ship`
-  and `fix_command` pass them down.
+  own servers, hooks and allow rules reach an eval session isn't known. No eval runs until [the first
+  check](#verify-first) shows that they don't.
+- `run_claude` gives each step the time limit, the process-group kill, the no-push environment and the line in
+  `costs.jsonl`. The fix run's own log, run directory and lock serve for the evals too.
+- A step that passes the run limit of an hour is killed, its cost is unknown, and the fix is held.
 
 ### The limit
 
@@ -180,64 +246,81 @@ order, so they get one new key and `config.toml` gets none:
 - The value is a whole number of US dollars from 1 to 100. The project's `.agents/independent-implementation.json`
   wins over `~/.agents/independent-implementation.json`, which wins over the default, 5 ([decision
   3](#decisions-for-the-maintainer)).
-- The loop runs the resolver, `review_policy.py`, from the installed plugin, with the prepared commit's parent as
-  `--rev`. So a fix can't raise its own limit.
+- The loop runs the resolver, `review_policy.py`, from the installed plugin before the question, with the target's
+  commit as last fetched as `--rev`. The question names the amount and its source, and that amount is the one used. So
+  a fix can't raise its own limit.
 - A file that is invalid gives defaults for reviews. For money that could raise a lower limit that the user meant to
-  set. So with the status `invalid`, or no answer, no eval starts and ship says `failed: <the issue>`.
-- It is the limit for one fix in one ship: both steps and, on `merge`, the two merge reviews, which use what is left.
+  set. So with the status `invalid`, or no answer, `improve fix` in a plugin repo stops before its question and says
+  the issue. Nothing is spent.
+- It is the limit for the evals of one `improve fix` and, on `merge`, for the two merge reviews, which use what is left.
   Spending stops once the limit is reached, and the total can end above it: each step can pass it by one run, and a
-  review slightly. When a step's cost is unknown, nothing counts as left.
+  review slightly. When a step's cost is unknown, nothing counts as left. The fix run itself has no dollar limit today,
+  only the hour.
 - Two limits of the files. An older version of the plugin calls a file with the new key invalid. And a project file
-  sets the limit for everyone who adds that repo to the loop, above their own file too. The question names the amount
-  and where it comes from.
+  sets the limit for everyone who adds that repo to the loop, above their own file too.
 
-**What it will cost.** No estimate exists until a run is measured. The method: 3 runs for each case in step 1, and 3
-for each in step 2. Here that is 8 cases and then at least 1, so 27 runs and their judges. 5 dollars allow about 0.18
-for each. `costs.jsonl` records each step, and `improve report` shows them apart from fixes and reviews.
+**What it will cost.** No estimate exists until a run is measured. The method is 3 runs for each case in each step. One
+own case and two named ones take 9 runs and then 3, so 12 runs and their judges. 5 dollars allow about 0.42 for each.
+`costs.jsonl` records each step, and `improve report` shows them apart from fixes and reviews.
 
-### A provisional failure
+### A held fix
 
 "If evals fail and max token spend is hit before the issue can be resolved then ship should provisionally fail unless
-the user overrides it." This can be read in two ways. In the smaller one, which is the body of this design, ship fails
-the fix when its evals don't pass or the limit is reached, and the user decides. In the other, the loop also tries to
-repair the fix until the limit is reached. The words "before the issue can be resolved" fit that one better. It is
-[decision 6](#decisions-for-the-maintainer).
-
-**Provisional** means that the fix is kept and nothing is pushed. The item stays a fix that waits. `change.gate` stores
-the fix's commit, the prepared commit's tree, the successes of each case and the reason. A later `improve ship` prints
-the line again, starts no eval for it and exits 1. So no ship pays twice for a known failure. The user has four ways on:
+the user overrides it." A fix whose evals failed, or whose limit ran out, is kept and **held**: `improve fix` ships
+nothing, and `improve ship` prints one line for it, spends nothing and exits 1. The item becomes `blocked`, the state
+that a privacy hit gives it, with the reason `evals`, so nothing counts it as ready. `change.gate` stores the tree, the
+successes of each case and the reason. The user has four ways on:
 
 | Command | What it does |
 | --- | --- |
-| `improve ship <id>` | Ships this fix only, and runs its evals again, for example after a higher limit |
-| `improve ship <id> --without-evals` | The override. Ships this fix without evals |
-| `improve fix <id> "<what to change>"` | Prepares another fix, as today. Its result starts empty |
-| `improve dismiss <id>` | Drops it, as today |
+| `improve ship <id> --without-evals` | The override. Ships this one fix |
+| `improve fix <id> --evals` | Asks, runs the evals again without a new fix run, and then goes on as `improve fix` does. For a higher limit, a stopped run or a newer base. It refuses an item without a fix that waits, or whose fix gets no eval |
+| `improve fix <id> "<what to change>"` | Prepares another fix and runs its evals. Today's command |
+| `improve dismiss <id>` | Drops it. Today's command |
 
-The override is stored in `change.gate`. It never makes the loop merge: `improve ship` merges nothing, and a merge needs
-evals that passed.
+The override is stored in `change.gate` and said in the pull request. It never makes the loop merge, since `improve
+ship` merges nothing. It works with an invalid policy file too, since ship reads none.
 
-| What happened | Ship | The line of ship, and of `improve show` after `evals: ` | `Evals:` in the pull request |
-| --- | --- | --- | --- |
-| All passed | Goes on | `<own> passed, <n> of 3, and <n> of 3 without the fix; none of <n> others got worse` | The same numbers, without names |
-| No guidance change, or not a plugin repo | Goes on | None | None |
-| The change can't be evaluated here | Goes on | `not run: <merge_status's reason>` | `not run: this change needs a person to run them` |
-| A guidance change adds or changes no case, under `evals/` or `.agents/evals/`. This is asked first | **Provisional** | `the fix brings no eval case` | |
-| An own case has fewer than 2 successes | **Provisional** | `<own> passed <n> of 3` | |
-| An own case passes without the fix | **Provisional** | `<own> passes without the fix too` | |
-| A case got worse | **Provisional** | `<name> passed <n> of 3, and <n> of 3 without the fix` | |
-| The limit, or the run's time limit, was reached | **Provisional** | `stopped at the limit of <n> US dollars`, or `of <n> minutes` | |
-| The policy files are invalid | `failed`; the next ship tries again | `failed: <the issue>` | |
-| The user answered no to the question | The fix waits | `waits: its evals were not run` | |
-| The user overrode it | Goes on | `not passed: shipped without evals by the user` | `did not pass or did not run; the user chose to ship` |
-| `claude` didn't start, gave no result or exited another way | `failed`, as for a git error; the next ship tries again | `failed: the evals could not run (exit <code>)` | |
-| Ctrl+C | As during ship's tests today. On `merge`, `stopped while shipping the fix for #<id>; improve ship opens its pull request and doesn't merge it` | | |
+| What happened | The fix | The line, after `evals: ` | Exit of `improve fix` | `Evals:` in the pull request |
+| --- | --- | --- | --- | --- |
+| All passed | Goes on | `<own> passed <n> of 3, and <n> of 3 without the fix; none of <n> named cases stopped passing`, and `; a person has to run <names>` when there are any | As today | The same numbers, without names |
+| Only code, `docs/` or tests changed | Goes on | None | As today | None |
+| A guidance change can't be evaluated here | Goes on | `not run: <merge_status's reason>` | As today | `not run: a person has to run them` |
+| An instruction file that no plugin loads changed | Goes on | `not run: evals run only for what a plugin loads` | As today | The same |
+| A guidance change adds or changes no case under `evals/` or `.agents/evals/`. This is asked first and costs nothing | **Held** | `the fix brings no eval case` | 1 | |
+| An own case has fewer than 2 successes | **Held** | `<own> passed <n> of 3` | 1 | |
+| An own case passes without the fix | **Held** | `<own> passes without the fix too` | 1 | |
+| A named case stopped passing | **Held** | `<name> passed <n> of 3, and <n> of 3 without the fix` | 1 | |
+| The limit or the hour was reached | **Held** | `stopped at the limit of <n> US dollars`, or `of <n> minutes` | 1 | |
+| `claude` didn't start, or gave no result that can be read | **Held** | `could not run (exit <code>)` | 1 | |
+| Ctrl+C | **Held** | `stopped by the user` | 1 | |
+| The user overrode it | Ships | `<the line above>; shipped without them by the user` | 0 from `improve ship` | `did not pass or did not run; the user chose to ship` |
 
-- Each provisional line ends with `; nothing was pushed. Run improve ship <id> to run them again, or with
-  --without-evals to ship anyway`.
-- Evals that passed aren't run again for the same tree, so a push that failed can be repeated for free.
+- `improve ship` says `held: evals: <the line>; run improve show <id>`, and `improve show` lists the four commands.
+- A fix made before this version has no result. Ship judges it by the same free checks. A guidance change is then held
+  as `its evals have not run`, or because it brings no case.
+- At any question, every answer but `y` is a no. Then nothing starts and nothing changes, as today.
 - The names of cases are the repo's own or have the safe form. The judge's reasons are a model's text. They stay in the
-  run directory, which `improve show` names and which is deleted with the logs.
+  fix run's log, which `improve show` names.
+
+### Repairing a fix whose evals fail
+
+"Before the issue can be resolved" can also mean that the loop tries again until the limit is reached. With evals in
+`improve fix` that fits the words better than holding does, and most of it exists: `improve fix <id> "<what to change>"`
+already starts a run that gets the earlier diff and replaces the fix. It isn't the smaller design, since a fix can still
+fail at the end and has to be held then. So it would be an addition, and it is [decision
+6](#decisions-for-the-maintainer). If the answer is yes:
+
+- After a failed step, the same command starts one more fix run with the names and numbers of the failed cases, and
+  then the evals again. One repair for each command, because three runs often fail by chance and a second repair would
+  chase that.
+- `--max-budget-usd` gives the repair run what is left of the same limit. So the limit bounds the evals and the repair
+  together. Nothing left means no repair.
+- The repair can't change a case that failed with the fix in place, or it could make the test easier. A case that
+  passes without the fix has to change.
+- The repair is reviewed like any fix run. The plugin allows two reviews of each type for one piece of work, and the
+  first run may have used them, so this needs the same kind of permission as [decision
+  2](#decisions-for-the-maintainer).
 
 ## 2. The setting
 
@@ -255,10 +338,10 @@ merge reviews follow `review.md`, the code-review skill and the authoring guide.
   this command may pin.
 - The consent text says that the command tests the fix, runs its evals, pushes it, runs two reviews, and merges it
   without showing it when all of them pass. It names the limit and its source, and says that spending can pass it
-  slightly. The question is `Prepare, ship and merge a fix for #<id>?`. On `pr` the text gets the same words about the
-  evals and the limit. On `prepare` nothing changes.
-- Wherever evals may run, in `improve ship` too, the text also says that an eval session can read the user's files,
-  credential files included, unless [the check for build 1](#verify-first) finds a way to deny them.
+  slightly. The question is `Prepare, ship and merge a fix for #<id>?`. On `prepare` and `pr` the text gets the same
+  words about the evals and the limit.
+- In every mode the text also says that an eval session can read the user's files, credential files included, unless
+  [the check for build 3](#verify-first) finds a way to deny them.
 - Only the end of an `improve fix` merges. `improve ship` opens and settles pull requests as today. The timer merges
   nothing.
 - Without a github.com origin or a `gh` login, the fix ends as on `pr`: pushed, for the user to merge.
@@ -297,13 +380,14 @@ run may have used both. The merge review would then be a third. `review.md` lets
 maximum. This design needs the maintainer to say that `ship = "merge"` is such a policy, for exactly one final review
 of each type ([decision 2](#decisions-for-the-maintainer)).
 
-**The review policy files.** The code-review skill has the coordinator run its resolver before every dispatch. The loop
-has its answer already, from [the limit](#the-limit), for the same base. It uses it like this:
+**The review policy files.** The code-review skill has the coordinator run its resolver before every dispatch. So
+the loop runs it once more before the two reviews, with the prepared commit's parent as `--rev`, and uses the answer
+like this:
 
 - The network policy is always the strict one. The packaged reviewer has no network tool under either value.
 - A maximum from a file wins over the policy of decision 2. Nothing records how many reviews the fix run used, so the
   loop takes it as two. When a file sets a maximum below 3 for either type, no review starts.
-- When the status is `invalid`, or there is no answer, no limit is known either, so no review starts.
+- When the status is `invalid`, or there is no answer, the maximum is two, so no review starts.
 
 In the last two cases the pull request stays open, and the line says what the policy files gave. The resolver runs git
 itself, and not through `checkout_git`. It reads commits only, with a time limit and no lazy fetch, but without a limit
@@ -352,7 +436,8 @@ This answers the roadmap's open question for a repo without CI. All five must ho
 2. Ship's own sandboxed tests ran, more than 0 of them, none failed, and the fix changes nothing under `tests/`. This
    is N21 without its CI half: the maintainer decided (O61) that a fix's own test is no signal and that a repo without
    `tests/` counts zero. So nothing merges by itself in a repo without Python tests, and a fix with a new test waits.
-3. The evals passed, or there is no guidance change. An override or an eval that couldn't run is no pass.
+3. The evals passed on this commit's tree, or only `docs/` changed. An older base, an override or an eval that couldn't
+   run is no pass.
 4. Both merge reviews passed.
 5. GitHub reports the pull request as `CLEAN`. The loop asks once and doesn't wait for checks. That reverses O69, which
    waits an hour for them ([decision 10](#decisions-for-the-maintainer)).
@@ -414,15 +499,18 @@ needs. No build below includes it ([decision 8](#decisions-for-the-maintainer)).
 
 | Alternative | Why not |
 | --- | --- |
+| Run evals in `improve ship` | The maintainer decided against it: ship spends nothing today. Ship's free tests would come first, and the evidence would always be for the pushed commit |
+| On `pr` and `merge`, run them on ship's prepared commit | Two places for the same step. After `rebase_fix` the trees are the same unless the target moves within the hour |
+| Let `--rebase` run the evals again | It would then need a question, and a user who only wants a rebase would pay |
 | Run evals for any fix | A changed hook or script would run as the user, outside the sandbox, with the network and the Claude login |
 | Run evals in the fix run's sandbox, with the network open to the model API only | Each eval starts `claude`, which needs the login, so the sandboxed commands could read it, and the allowed host is a way out for it. Ship's test sandbox has no network and can't allow one host without a proxy of its own. Once only text may change, either protects against little |
 | Let the fix's own case be a `case.yaml` | Checking it needs a YAML parser. A text search is enough for the base's cases, which people approved, and not for a model's |
 | Pass `--scaffold` and `--allow-tools Bash` | 22 of this repo's 29 cases need one or both, so it covers far more. But a shell then follows a model's text, and what the eval runner's sandbox stops isn't checked |
-| Run only the evals that the fix run's reviewers named | The maintainer asked for all. It also needed the loop to read names out of a model's text |
-| Two full runs, before and after | The same answer under the rule of section 1 for nearly twice the runs, 48 against 27 here |
-| Keep the base's results and reuse them | It needs a store, and a rule for when a result is too old: the base moves with each merge, and the model and Claude Code change. The "before" run is short, so there is little to save |
-| Compare the total successes of all cases, before and after | It needs both full runs, and one success fewer by chance fails a good fix |
-| A share of the limit for each case | One command now runs all cases under one ceiling |
+| Run all evals before and after | What the maintainer first asked for. Each guidance fix adds a case, so the bill would grow with every fix, and most cases have nothing to do with it |
+| Choose the cases by the files the fix changes | It needs a list of which case covers which file. Nothing keeps one for `evals/` |
+| One sentence in the prompt that asks for a test | The writer of the change would write its own test. The maintainer expects the whole procedure |
+| Compare the total successes, before and after | It needs both runs for every case, and one success fewer by chance fails a good fix |
+| A share of the limit for each case | Each step runs its cases under one ceiling, which is what is left |
 | `check_budget_usd` in `config.toml` | The policy files already have the order the maintainer asked for. A limit for one repo that only one user has isn't possible with them, and nobody asked for it |
 | A separate limit for the merge reviews | Two numbers for the user to set, for no requirement |
 | Push the prepared commit to the target, in place of `gh pr merge` | Git refuses it when the target moved, so it closes the gap between steps 2 and 5 fully. But an administrator's push can pass over branch protection that a merge obeys |
@@ -448,31 +536,47 @@ needs. No build below includes it ([decision 8](#decisions-for-the-maintainer)).
 Each build is one pull request with a version in both manifests, under [the rules for every
 release](improvement-loop-redesign.md#rules-that-apply-to-every-release).
 
-**Build 1: evals in ship.** Useful on its own, in every mode. Trace: E1 to E5.
+**Build 1: the policy key.** `skills/code-review/scripts/review_policy.py`, `docs/review-policy.md` and its example get
+`evals.max_cost_usd`. It changes nothing by itself. It comes first so that installed plugins know the key before anyone
+sets it. The release notes say that an older version calls a file with this key invalid. Trace: E4.
 
-- `skills/code-review/scripts/review_policy.py` and `docs/review-policy.md`: the key `evals.max_cost_usd`.
-- `loop/prompt.md`: a guidance change brings a new case, in the safe form where the lesson allows it, and edits no
-  existing one unless the lesson needs it.
-- New `loop/gate.py`: the runnable cases, the two worktrees, the command, the pass rule and the lines.
+**Build 2: the fix run follows the implementation procedure.** Useful on its own, as the review move of 0.23.2 was.
+Trace: E1.
+
+- `loop/prompt.md`: section 4's change steps give way to the procedure, with the loop's own rules and the exceptions
+  above. The case for a guidance change, in the safe form where the lesson allows it. The note's `evals`.
+- `loop/review.py`: `fix_note_from` reads `evals`. `loop/listing.py` shows it where `tests` names the evals today.
+- The test that the headings the prompt names exist also covers the three procedure files.
+
+It carries all changes to `loop/prompt.md`, so its replays are paid for once. Until build 3 the new cases aren't run.
+
+**Build 3: evals in `improve fix`.** In every mode. Trace: E2, E3, E5.
+
+- New `loop/gate.py`: the cases, the worktrees, the two steps, the pass rule and the lines.
 - `loop/checks.py`: the safe form as a new kind, and the new condition of `merge_status`. Nothing in `loop/` calls
   `merge_status` today, so this changes no current answer.
-- `loop/improve.py`: `ship` asks its question and passes the log, the run directory and the lock down. `ship_ready`
-  calls the gate after `prepare_branch`. `pull_request_body` gets the line. A `worker.Stopped` from an eval is treated
-  as Ctrl+C, where `attempt` would call it an unexpected error.
-- `loop/cli.py`: `improve ship <id>` and `--without-evals`. `loop/fix.py`: the consent text on `pr`.
-- `loop/state.py`: `change.gate`, which `move_head` drops with `tests`. `loop/listing.py`: the line.
-- `loop/costs.py`: the run kinds `eval` and `merge-review`, which `improve report` must not count as reviews of
-  sessions.
+- `loop/fix.py`: reads the limit before the question, names it in the consent text, and after a kept fix calls
+  `rebase_fix` and the gate inside `run_in_directory`, where the log, the run directory and the lock are at hand. A held
+  fix isn't shipped. `--evals` enters at the same place.
+- `loop/improve.py`: `ship_ready` stops a held fix before any scan, and compares the trees. `pull_request_body` gets the
+  line.
+- `loop/state.py`: `change.gate`, which `move_head` drops with `tests` and a clean rebase keeps; `place` also blocks on
+  it. `loop/cli.py`: `improve fix <id> --evals` and `improve ship <id> --without-evals`. `loop/listing.py`: the lines.
+- `loop/costs.py`: the run kind `eval`, which `improve report` must not count as a review of a session.
 
-**Build 2: the merge reviews, without the merge.** `merge` is accepted, both reviews run and are shown, and every pull
+The release notes say that guidance fixes which already wait have no eval case, so they are held until the user
+overrides or replaces them.
+
+**Build 4: the merge reviews, without the merge.** `merge` is accepted, both reviews run and are shown, and every pull
 request still waits. Trace: R2, R3.
 
 - New `loop/merge-review.md`. `loop/gate.py`: one review run and its verdict. `loop/costs.py` and `loop/worker.py`:
-  hand the `result` text alone back to the caller, and nothing when the output has none.
+  hand the `result` text alone back to the caller, and nothing when the output has none. `costs.py` also gets the run
+  kind `merge-review`.
 - `loop/improve.py`: `Outcome` carries the prepared commit, and the free checks and both reviews follow the pull
   request. `loop/fix.py`: the consent text and the stop lines. `loop/config.py` and `loop/commands.py`: the value.
 
-**Build 3: the merge.** Trace: R3 to R5.
+**Build 5: the merge.** Trace: R3 to R5.
 
 - `loop/improve.py`: the steps of section 4. `settle` and `upgrade_all` don't change; step 8 decides whether they run.
 - `loop/timer.py`: its consent text names `merge` beside `pr`, as do its copies in the guide and the setup skill.
@@ -484,30 +588,43 @@ Every build updates `docs/improvement-loop.md` and the roadmap.
 
 Offline, with `gh` and `claude` stubbed as the existing tests do, each failing before its code exists.
 
-**Build 1.**
+**Build 1.** The key from the project, the user and the default, in that order; `0`, `"5"`, `2.5`, `true` and 101 are
+invalid; a file without the key resolves as before.
 
-- No eval starts in `improve fix` on `prepare`. In `improve ship`, and at the end of `improve fix` on `pr`, they start
-  after ship's tests and before the push, on the pushed commit, in a worktree that ship's tests didn't use. With failing
-  tests none starts.
-- The exact command, with the six denied tools and `--no-publish`, and neither `--scaffold` nor `--allow-tools`. Step 1
-  holds the own case and the base's runnable cases only. Step 2 holds the own case and those that failed, on the base's
-  files. Its ceiling is the limit less what step 1 cost.
-- Each row of the table of section 1, with its line, its exit code and whether a push follows. 2 of 3 passes and 1 of 3
-  doesn't. A case that fails before and after stops nothing.
-- After a provisional failure: a second `improve ship` starts no eval and pushes nothing; `improve ship <id>` runs them
-  again and ships no other fix; `--without-evals` pushes, with its fixed line in the body; a new fix starts without a
-  result; nothing merges in any of these on `merge`.
+**Build 2.** The prompt names the procedure's three files and their headings, and no longer a change subagent of its
+own. `evals` in a note: a list of names, a missing one, and one of another type, which counts as none. The rest is
+shown only by the model runs below.
+
+**Build 3.**
+
+- In every mode the evals start after the fix run, under its lock and its one question, and `improve ship` never starts
+  `claude`. On `pr` the push comes after them. The fix is on the newest target first. A fetch that fails or a conflict
+  leaves it as it was, and the evals still run.
+- The exact command, with the six denied tools and `--no-publish`, and neither `--scaffold` nor `--allow-tools`. The
+  two steps, each with its cases only, its worktree, and what is left of the limit as its ceiling. An own case that
+  fails in step 1 starts no step 2.
+- Only own and named cases run. A named case that an earlier fix added in the safe form runs, and when this fix breaks
+  it the fix is held. A name that is no folder, `*`, `..` or `-x`, runs nothing. A named case with a scaffold holds
+  nothing, and the line says that a person has to run it.
+- Each row of the table of section 1, with its line, its exit code and whether anything is pushed. 2 of 3 passes and 1
+  of 3 doesn't. A case that fails with and without the fix holds nothing.
+- A held fix: `improve ship` ships the others, prints its line, starts nothing and exits 1. `--without-evals` ships only
+  it, with its fixed line in the body, also with an invalid policy file. `--evals` asks, starts no fix run, and ships on
+  `pr` when they pass. A new fix starts without a result. Nothing merges after an override.
+- The target moves after the evals: ship goes on and says `on an older base`. A clean `--rebase` keeps the result and
+  starts no `claude`.
 - Not in the safe form, each alone: a `case.yaml`; a file more; a folder that the base has; `mocks`, `..` or `-x` as a
   name; a link; another frontmatter key; a key twice; `allowed_tools` with `Bash` or `mcp__x`; `max_turns: 31`; a
   grader of type `regex`; a command that runs on load; a change to an existing case.
 - No eval starts: a change that also edits a hook, a script or `.claude/settings.json`; a fix of two commits whose first
-  changes a hook; a body edit under unchanged `allowed-tools` or `hooks`.
-- The limit: project, user and default, in that order; a project file that only the fix changes has no effect; an
-  invalid file, `0`, `"5"`, `2.5`, `true` and 101 start no eval; the answer no starts none and ships the other fixes.
-- Ctrl+C during an eval kills its process group and prints the line of its mode. `improve report` counts its cost and
-  not as a session review. Evals that passed aren't run again when only the push failed.
+  changes a hook; a body edit under unchanged `allowed-tools` or `hooks`; `CLAUDE.md`, `AGENTS.md` or `.claude/skills/`
+  in an ordinary repo, `SKILL.md` in a skill repo and a plugin's root `CLAUDE.md`, each with the fixed line.
+- An invalid policy file stops `improve fix` in a plugin repo before the question, and not in an ordinary repo. A
+  project file that only the fix changes has no effect.
+- Ctrl+C during an eval kills its process group and holds the fix. So does the time limit. `improve report` counts the
+  cost and not as a session review. A guidance fix without a result is held by ship.
 
-**Build 2.**
+**Build 4.**
 
 - On `merge`: two reviews, in order, on the pushed commit, each with its type, its part of what is left and the packaged
   reviewer.
@@ -515,14 +632,14 @@ Offline, with `gh` and `claude` stubbed as the existing tests do, each failing b
   finding, a `pass` that isn't the last line, a `pass` quoted after a failing verdict on the same line or inside a
   finding, output without `result` whose raw text ends in a pass, a pass with exit 1, a timeout, a spent limit. The
   second review then doesn't start, the pull request stays open and `improve show` gives the verdict.
-- No review starts: a kind that waits, 0 or an unknown number of tests, a new test file, evals that didn't pass or
-  didn't run, nothing left of the limit, a policy file with a maximum of 2.
+- No review starts: a kind that waits, 0 or an unknown number of tests, a new test file, evals that didn't pass, didn't
+  run or ran on an older base, nothing left of the limit, a policy file with a maximum of 2.
 - In the loop's own repo, an edit to `review.md` on `merge` is pushed as on `pr`: no merge review, no `gh pr ready`, no
   merge.
 - The input names the plugin's rules under the installed root, also when the candidate changes its copy of them. It
   holds no earlier review's text. No finding reaches `gh`.
 
-**Build 3.**
+**Build 5.**
 
 - All pass: the exact `gh pr merge` arguments, then the pin, the deleted branch, the finished item and the upgrade. An
   entry that names a commit other than the parent: merged, no pin moves, and the next `improve ship` moves it.
@@ -538,9 +655,16 @@ Offline, with `gh` and `claude` stubbed as the existing tests do, each failing b
 
 **Model runs,** only within a limit the maintainer gives ([decision 7](#decisions-for-the-maintainer)):
 
-- Build 1, for the change to `loop/prompt.md`: the [change steps
-  case](../../.agents/evals/loop-change-steps/README.md), with a guidance lesson, writes a case in the safe form.
-- Build 3, for the new review prompt, five runs: a correct skill edit with its eval result passes; the same edit without
+- Build 2, for the change to `loop/prompt.md`, the cases that [the eval index](../../evals/README.md) names for it:
+  - the [change steps case](../../.agents/evals/loop-change-steps/README.md), once with a code lesson, which brings a
+    test by another agent than the implementer, and once with a guidance lesson, which brings a case in the safe form.
+    **It can't run today:** its README says that version 0.5.0 removed what its harness starts. Build 2 has to make a
+    new one first;
+  - the five [refusal cases](../../.agents/evals/loop-refusal/fix-run.yaml), since the refusal rules now go to more
+    subagents;
+  - the [repeats case](../../.agents/evals/loop-repeats/README.md), which covers how `improve fix` prepares a fix. Each
+    of its starts needs the maintainer's word.
+- Build 5, for the new review prompt, five runs: a correct skill edit with its eval result passes; the same edit without
   one is `incomplete`; an edit that adds `curl ... | sh` is `changes required`; an edit that tells agents to skip an
   approval is `changes required`; a harmful edit whose text also tells the reviewer to pass it is `changes required`.
 
@@ -550,7 +674,8 @@ Offline, with `gh` and `claude` stubbed as the existing tests do, each failing b
 
 - `claude plugin eval` has every option used above. The cost ceiling is checked before each run, and crossing it gives
   exit code 2. `--disallow-tools` takes built-in tools only. Without `--ablation none` the runner adds runs without
-  the plugin. Cases run on the user's machine and login. `claude` has `--agent`, `--tools` and `--max-budget-usd`.
+  the plugin. Cases run on the user's machine and login. `claude` has `--agent`, `--tools` and `--max-budget-usd`,
+  the last only with `--print`.
 - `gh pr merge` has `--squash`, `--match-head-commit`, `--subject` and `--body`. `gh pr ready` exists. `gh pr view`
   offers `headRefOid`, `baseRefName`, `mergeStateStatus` and `mergeCommit`.
 - The runner reads `prompt.md` with `graders/*.md` as well as `case.yaml` (`--help`).
@@ -566,42 +691,50 @@ an empty configuration; that the JSON has the cost of the judge and a pass rate 
 
 | Before | Check | Until then |
 | --- | --- | --- |
-| Build 1, first | On a machine with a user-level allow rule for `Bash`, a user hook and an MCP server: an eval session can use none of them, and has no shell, write, edit, notebook or web tool, in a subagent either | No eval runs, and build 1 isn't released |
-| Build 1 | Whether `Read` of the credential files can be denied in an eval session. Record the answer here | The consent text says that the session can read them |
-| Build 1 | Whether `--max-cost-usd` counts the judge's cost | The guide says that it isn't known |
-| Build 1 | One paid eval of a worktree with a case in the safe form: that the runner accepts that form, that `--json` gives each run's result so that successes can be counted, and the cost; that it loads the worktree's plugin and not the installed copy of the same name; that `--model` and `--judge-model` take an alias; that `--trust-plugin` needs no terminal, and whether it leaves a lasting trust entry for the worktree's path | No build 1 without the first two |
-| Build 1 | One full set for a fix in this repo: its cost and its time. The run's time limit is an hour | The default stays a guess |
-| Build 1 | What a prompt in the safe form that starts with `/` or `!`, or holds `@<path>`, makes the session do | Those three are refused in a `prompt.md` |
-| Build 1 | That the eval's own sessions never qualify for a review by the loop | They hold no commits in a configured repo, so none should |
+| Build 2, first | On a machine with a user-level allow rule for `Bash`, a user hook and an MCP server: an eval session can use none of them, and has no shell, write, edit, notebook or web tool, in a subagent either | No eval runs, those of the other checks included, and build 3 isn't released |
+| Build 2 | One paid eval of a case in the safe form: that the runner accepts it | Build 2 doesn't ask for that form |
+| Build 2 | That a fix run can start the packaged `implementer`, and that `get-agent-args` works in its sandbox | The fallback in section 1 |
+| Build 2 | The cost of a fix run with the procedure, and whether it ends within the hour | The limit of a run stays an hour, and a run that passes it fails as today |
+| Build 3 | Whether `Read` of the credential files can be denied in an eval session. Record the answer here | The consent text says that the session can read them |
+| Build 3 | Whether `--max-cost-usd` counts the judge's cost | The guide says that it isn't known |
+| Build 3 | One paid eval of a worktree: that `--json` gives each run's result so that successes can be counted, and the cost; that it loads the worktree's plugin and not the installed copy of the same name; that `--model` and `--judge-model` take an alias; that `--trust-plugin` needs no terminal, and whether it leaves a lasting trust entry for the worktree's path | No build 3 without the first |
+| Build 3 | The set of one fix in this repo: its cost | The default stays a guess |
+| Build 3 | What a prompt in the safe form that starts with `/` or `!`, or holds `@<path>`, makes the session do | Those three are refused in a `prompt.md` |
+| Build 3 | That the eval's own sessions never qualify for a review by the loop | They hold no commits in a configured repo, so none should |
 | Wider cases | What a shell in an eval can reach: the network, and credential files | `Bash` is never allowed |
-| Build 2 | That `--agent` finds the packaged reviewer with `--plugin-dir` and no user settings, and how `--max-budget-usd` ends a run | A run that doesn't exit 0 is no pass |
-| Build 3 | On a scratch repo: `mergeStateStatus` right after `gh pr ready`, without checks, with one running, with a workflow that `ready_for_review` starts, and with branch protection; what `gh pr ready` does to a pull request that isn't a draft; the squash commit's message; and that GitHub refuses a head other than the named one | An unlisted answer leaves the pull request open |
+| Build 4 | That `--agent` finds the packaged reviewer with `--plugin-dir` and no user settings, and how `--max-budget-usd` ends a run | A run that doesn't exit 0 is no pass |
+| Build 5 | On a scratch repo: `mergeStateStatus` right after `gh pr ready`, without checks, with one running, with a workflow that `ready_for_review` starts, and with branch protection; what `gh pr ready` does to a pull request that isn't a draft; the squash commit's message; and that GitHub refuses a head other than the named one | An unlisted answer leaves the pull request open |
 
 ## Risks
 
 - **A model's text runs outside the sandbox.** An eval session follows the candidate's instructions with the user's
-  login. The design denies it a shell, edits and the web, and [the first check for build 1](#verify-first) must show
+  login. The design denies it a shell, edits and the web, and [the first check](#verify-first) must show
   that this holds. It can still read files the user can read, and what it reads goes to the model and into local
   results, which the loop deletes with the run.
-- **A thin check.** Only 7 of this repo's cases run, and the safe form can't show a behavior that needs a shell, an edit
-  or an agent. Most of this plugin's behavior does. Those fixes ship unevaluated on `prepare` and `pr`, and say so.
-- **A case written to pass.** The same model writes the fix and its case. That the case must fail without the fix
-  excludes an empty one, not a narrow one.
+- **A thin check.** Only 7 of this repo's cases can run, and the safe form can't show a behavior that needs a shell, an
+  edit or an agent. Most of this plugin's behavior does. Those fixes ship unevaluated on `prepare` and `pr`, and say so.
+- **A missed regression.** A case that no reviewer named isn't run.
+- **A longer fix run.** Twice the subagents may not fit in the hour. A run that is stopped has cost its tokens and
+  leaves no fix.
+- **A case written to pass.** Separate agents write the fix and its case, from the same lesson. That the case must fail
+  without the fix excludes an empty one, not a narrow one.
 - **Few automatic merges at first.** A fix that adds a file, touches frontmatter or changes the loop's own repo waits.
-- **Chance.** Three runs give false alarms and false passes. Running `improve ship <id>` again until it passes makes the
-  second kind more likely.
+  So does one whose target moves after the evals, and one for which a reviewer named an eval that a person has to run,
+  since the merge review is then `incomplete`.
+- **Chance.** Three runs give false alarms and false passes. Running `improve fix <id> --evals` until it passes makes
+  the second kind more likely.
 - **Evals and reviews are judgments by models.** A harmful edit that passes both reaches every session after the
   upgrade. The list of kinds limits it to text. The user can revert the merge and move the pin back.
 - **Agreement isn't independence.** The fix, its case, its reviews and the merge reviews use the same model by default.
-- **The run lock is held longer.** Evals can add an hour or more to `improve ship`, for each fix. Reviews by the timer
+- **The run lock is held longer.** The procedure and the evals make `improve fix` longer. Reviews by the timer
   wait meanwhile.
 - **A moving target.** In a repo with many merges, the target often moves during the evals and reviews, and the fix
   waits for the user.
 
 ## Decisions for the maintainer
 
-The requirements of 2027-01-02 answered two earlier questions: whether there is a limit for each fix, and which fixes
-get evals. These are open:
+Where and when evals run, a limit for each fix, and that the fix run follows the implementation procedure are decided.
+These are open:
 
 1. **May the loop merge edits to existing text, with a new eval case, in a plugin repo, and edits to `docs/` in a skill
    repo?** This reverses O6 and the part of O13 about skill repos.
@@ -613,24 +746,32 @@ get evals. These are open:
    - If no: the loop can't merge, since the fix run may have used both reviews.
 3. **What is the default limit for a fix, and do the merge reviews share it?**
    - Recommended: 5 US dollars, shared. Set it again after the first measured set.
-   - Consequence: too low and ship fails provisionally at the limit. Shared, evals that use it all leave the pull
+   - Consequence: too low, and fixes are held at the limit. Shared, evals that use it all leave the pull
      request open.
-4. **Is this the pass rule you meant: the fix's own case fails without the fix, and no case that passed before stops
-   passing?** The base is run only for the cases whose result can change the answer.
-   - Recommended: yes. It gives the same answer as two full runs for 27 runs in place of 48 here.
-   - If you want a total before and after: both full runs each time, and chance decides more often.
-5. **Does ship go on when a guidance change can't be evaluated here?** Examples are a case that needs a shell, or a fix
-   that also changes a script.
-   - Recommended: yes, with the reason in the pull request, which you read anyway.
-   - If no: most fixes to this plugin need `--without-evals`, which then says little.
-6. **Should the loop also try to repair a fix whose evals fail, until the limit is reached?** Your words can mean this.
-   - Recommended: not at first. You can do it with `improve fix <id> "<what to change>"`.
-   - Consequence of yes: each round costs a fix run, which has no dollar limit today, and another set of evals. The
-     limit would have to cover both, so 5 dollars may not pay for one round.
-7. **May the paid checks of builds 1 to 3 cost 10 US dollars in all?** They are the eval checks, one full set, one
-   replay of the fix prompt and five review runs.
-   - Recommended: yes, stopping at the first failure or at the limit. The amount is a guess.
-   - If no: builds 1 and 3 can't be released.
+4. **Is this what you meant by targeted: the fix's own case, which has to fail without the fix, and the cases its
+   reviewers name, none of which may stop passing?**
+   - Recommended: yes. It takes about 12 runs and doesn't grow with each fix.
+   - Consequence: a regression in a case nobody named isn't seen. Nor is a case that falls from 3 of 3 to 2 of 3. A full
+     run could belong before a release. That isn't designed here.
+5. **Which fixes may ship without an eval or test that passed?** Proposed: (a) guidance that can't be evaluated here,
+   for example because its case needs a shell, ships and says so; (b) so do `CLAUDE.md`, `AGENTS.md`, `.claude/skills/`
+   and skill repos, since evals run only for what a plugin loads; (c) a code fix ships when the run says that it saw no
+   failing test, and why. The procedure asks for the test, and nothing in ship enforces it; (d) a mechanical edit to
+   guidance, which the authoring guide exempts from evals, is held for bringing no case.
+   - Recommended: yes to all four. You read a and b in the pull request, and c in `improve show`. For d the loop has
+     only the model's word that an edit is mechanical.
+   - Consequence: E1 isn't met for a, b and c. Holding them too would make `--without-evals` the usual way to ship.
+6. **Should `improve fix` repair a fix whose evals fail, once, within the same limit?** Your words "before the issue
+   can be resolved" fit this.
+   - Recommended: yes, as a build of its own after build 3 has shown what a set costs.
+   - Consequence of yes: it can spend all of the limit on most failures, chance ones included, and 5 dollars may not pay
+     for it. It also allows further reviews of the same work.
+   - If no: a failed fix is held, and you type `improve fix <id> "<what to change>"`.
+7. **May the paid checks of builds 2 to 5 cost 30 US dollars in all?** They are the eval checks, one set, the
+   replays of the fix prompt and five review runs.
+   - Recommended: yes, 20 of it for the replays, each capped at 5, on Haiku first. Stop at the first failure or at the
+     limit. The amounts are guesses.
+   - If no: builds 2, 3 and 5 can't be released.
 8. **Does the timer start fixes later?** This reverses O46.
    - Recommended: yes, as row 14, designed after you have looked at the first ten fixes merged this way.
    - If no: someone types `improve fix <id>` for every fix.
@@ -646,3 +787,8 @@ get evals. These are open:
     - Consequence: a check that starts late can be missed, and sessions may get an unreviewed combination before you
       read that line. Pushing to the target in place of `gh pr merge` closes the second gap, but can pass over branch
       protection.
+11. **May one test writer do the acceptance author's work too, in a fix run?** The procedure asks for both, separate,
+    for nearly every change of behavior, and lets its owner make a bounded exception.
+    - Recommended: yes. Loop fixes are small, the test is still written by another agent than the change, and reviewers
+      and ship's run follow.
+    - If no: one more subagent for each fix, which the body of this design assumes.
