@@ -37,6 +37,12 @@ in `evidence`, and a fix run gives the rules to each change and reviewer subagen
 **Fixed in 0.14.15.** The review model defaults to the Claude Code alias `opus` in place of the pinned
 `claude-opus-5-5`, so it follows the model Claude Code currently calls Opus. A `model` in `config.toml` still wins.
 
+**Built in 0.23.2.** A fix run reviews its change under the `code-review` skill and
+[review.md](../../skills/independent-implementation/references/review.md), in place of the prompt's own procedure of three
+reviews that sent back major findings. Only a blocking finding sends a change back, and a step that needs a person
+discards the change. Model evals that can't run are noted on the fix and don't block it. The run reads both files under the installed plugin's root. The maintainer said yes on
+2027-01-01. No model run has checked it.
+
 **Fixed in 0.14.6.** A path that git lists for a folder with a `.` or `..` part, or starting with `/`, makes the folder
 unreadable (K10), so a hand-written index can't make the loop read or write outside it.
 
@@ -139,6 +145,7 @@ Build them in this order. "Main design" is [the redesign](improvement-loop-redes
 | 11 (number and place proposed) | `improve show` says when a fix is behind its target branch. The maintainer on 2027-01-01: "improve show should be able to indicate that a fix is out of date with the current changes on the target branch. there should be a command to reconcile or rebase onto a different branch. these can be improvements added to the plan" | Built in 0.22.0: a `base:` line in `improve show` that counts the commits the fix is behind the default branch, without a fetch. Since 0.23.0 it counts against the fix's own target | [Fixes behind their target branch](improvement-loop-stale-fixes.md) | Nothing |
 | 12 (number and place proposed) | A command to reconcile a fix with its target branch or rebase it onto a different branch. The maintainer on 2027-01-01: "improve show should be able to indicate that a fix is out of date with the current changes on the target branch. there should be a command to reconcile or rebase onto a different branch. these can be improvements added to the plan" | `improve fix <id> --rebase [<branch>]`, which the maintainer chose on 2027-01-01 ("Yes, improve fix <id> --rebase"), approving the design that day ("Approve, build both parts"). Built, in two builds. 0.22.0: a plain git rebase onto the default branch first, and a fix run only on a conflict. 0.23.0: a named branch, stored on the fix for `improve show`, its checks, fix runs and `improve ship` | [Fixes behind their target branch](improvement-loop-stale-fixes.md) | The design's remaining "Verify first" check |
 | 9 (number proposed; built after 11 and 12) | Automatic merging: a `merge` setting for a repo, with a Claude review in a run of its own that reads the exact commit before the loop merges it. The maintainer on 2027-01-01: "add it back in with automerge which needs to come with a release on the plan" | Not designed. It takes the merge half of "Autonomous delivery" below, and what Release 5's Part E and its gate (N16, N18 to N21) were to do | None yet | Its design, with a reduction review |
+| 13 (number and place proposed) | An eval budget for each fix: after a fix run returns, `improve fix` runs the model evals that apply to the change, outside the run's sandbox and within a spending limit, before the fix is ready. The maintainer on 2027-01-01: "There's no way to have the fix tool set a eval budget for each fix?" and "Ok we should add to the plan. My end goal is an entirely automated fix loop so that sessions just keep getting better" | Not designed. Since 0.23.2 a fix run notes the evals it could not run and doesn't stop for them. With automatic merging (row 9) this is what lets a fix to instruction text go from a finding to a merge without a person | None yet | Its design, with a reduction review. To settle there: which cases a fix runs, how a model's branch is run safely with network for model calls only, where the limit is set and how the spend is recorded |
 | 10 (number proposed; last, by the maintainer on 2027-01-01: "I would make it dead last after we have worked everything else out") | Choosing from the pane: the user moves through the findings, views one, and selects what to fix, inside Claude Code. The maintainer on 2027-01-01: "in a future phase: let's allow the user to navigate and view the findings and select what to fix from the UI" | Not designed. The reduced pane starts no fix, so this reopens that part of its paragraph, and the earlier Release 8 design's rules for buttons that run loop commands | None yet | Everything else on this plan. Then its design, with a reduction review |
 
 The Release 4.3 design lists what it moved, under "What is removed" and O30.
@@ -161,6 +168,8 @@ The maintainer decided on 2026-12-25 to deliver every release above first. Only 
 2. **Autonomous delivery, in a later release.** Agents resolve review findings and merge without a person, where the
    user chose that. Changes to hooks, permissions and settings need a separate opt-in. Its merge half is row 9 of
    the table above. Still open: what must pass before a merge in a repo that has no CI.
+   The maintainer on 2027-01-01 named the end goal: "an entirely automated fix loop so that sessions just keep getting
+   better". Row 13 is its eval half.
 3. **A test command for each repo (proposed on 2026-12-31, not decided).** Ship and fix runs find only Python's
    `unittest` tests under `tests/`. A setting in `config.toml` would let a repo in another language name its own command.
    To settle in its design: who may set it, how its tools and packages reach the sandbox, which has no network, and
