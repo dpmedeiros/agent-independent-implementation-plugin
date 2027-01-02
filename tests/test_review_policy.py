@@ -174,7 +174,8 @@ class ReviewPolicyTestCase(unittest.TestCase):
     def resolved(self, completed):
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         output = self.parse(completed)
-        self.assertEqual(set(output), RESOLVED_KEYS)
+        # "evals" is checked by test_review_policy_evals.py.
+        self.assertEqual(set(output) - {"evals"}, RESOLVED_KEYS)
         self.assertEqual(output["status"], "resolved")
         return output
 
@@ -182,7 +183,7 @@ class ReviewPolicyTestCase(unittest.TestCase):
         """Check that nothing from any file was used, and return the reported issues."""
         self.assertEqual(completed.returncode, 2, completed.stdout + completed.stderr)
         output = self.parse(completed)
-        self.assertEqual(set(output), RESOLVED_KEYS | {"issues"})
+        self.assertEqual(set(output) - {"evals"}, RESOLVED_KEYS | {"issues"})
         self.assertEqual(output["status"], "invalid")
         self.assertEqual(output["network"], DEFAULT_NETWORK)
         self.assertEqual(output["max_reviews"], DEFAULT_MAXIMUMS)
@@ -208,6 +209,7 @@ class ResolutionTest(ReviewPolicyTestCase):
         head = self.git("rev-parse", "HEAD").strip()
 
         output = self.resolved(self.run_policy(rev="HEAD"))
+        output.pop("evals", None)
 
         self.assertEqual(output, {
             "status": "resolved",
