@@ -459,6 +459,16 @@ session starts with an empty configuration; that the JSON has the cost of the ju
    - Recommended: yes to all four. You read a and b in the pull request, and c in `improve show`. For d the loop has
      only the model's word that an edit is mechanical.
    - Consequence: E1 isn't met for a, b and c. Holding them too would make `--without-evals` the usual way to ship.
+   - The maintainer on 2027-01-02, about (b): "You can still eval fixes to CLAUDE.md and skills. You just need to write
+     an eval to reproduce the case that failed. Barring that, it's possible to go to the transcript where the issue was
+     detected and replay it. But hopefully an eval can be written to validate the fix on an ongoing basis and avoid
+     regressions." So (b) is a gap to close, not a rule to keep. What stands in the way is the runner:
+     `claude plugin eval` loads a plugin and no `CLAUDE.md`, `AGENTS.md` or project skill (unverified on 2.1.358; see
+     "Verify first"), and a fix run gets no transcript. Closing it needs a second way to run a case against a project's
+     own guidance, with the same containment as section 1. That is a design of its own, proposed as the next one after
+     build 3, and until then such a fix ships with its fixed line.
+   - The maintainer on 2027-01-02, about models: "Sonnet can write tests. Opus is really only for design and review".
+     That matches decision 6: the test writer and the implementer run on Sonnet, and the reviewers stay on Opus.
 4. **Should `improve fix` repair a fix whose evals fail, once, within the same limit?** Your words "before the issue
    can be resolved" fit this.
    - Recommended: yes, as a build of its own, designed after build 3 has shown what a set costs.
