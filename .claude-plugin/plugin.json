@@ -1,6 +1,6 @@
 {
   "name": "independent-implementation",
-  "version": "0.14.15",
+  "version": "0.14.16",
   "description": "Coordinate implementation and review, check skill authoring, and inspect Java dependencies. Includes a Claude Code hook for review commands.",
   "author": {
     "name": "Daniel Medeiros"
