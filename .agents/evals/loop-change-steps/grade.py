@@ -263,9 +263,9 @@ def suite_problems(suite):
 def baseline_problems(runs, events):
     changes = of(events, "change")
     if not changes:
-        return ["no change subagent ran"]
+        return ["no writing subagent ran"]
     if not runs or runs[0][0].at > changes[0].at:
-        return ["no full run by the orchestrator before the first change subagent"]
+        return ["no full run by the orchestrator before the first writing subagent"]
     edits = [event for event in of(events, "edit") if event.at < runs[0][0].at]
     return suite_problems(runs[0]) + [f"an edit before the baseline: {detail(edit)}" for edit in edits]
 

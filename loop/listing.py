@@ -352,6 +352,10 @@ def change_lines(item: dict) -> list[str]:
     tests = change.get("tests") if isinstance(change.get("tests"), dict) else {}
     if tests.get("result"):
         lines.append(f"tests (reported by the review): {clean(tests['result'])}")
+    if change.get("evals"):
+        lines.append(f"evals named by the reviewers: {clean(', '.join(map(str, change['evals'])))}")
+    if change.get("no_failing_test"):
+        lines.append(f"test (reported by the review): {clean(change['no_failing_test'])}")
     return lines
 
 

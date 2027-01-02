@@ -223,8 +223,10 @@ def new_item(document: dict, **fields) -> dict:
     return item
 
 
-def new_change(branch: str, head: str, head_date: str | None, tests: object = None) -> dict:
-    return {"branch": branch, "head": head, "head_date": head_date, "check": None, "tests": tests}
+def new_change(branch: str, head: str, head_date: str | None, tests: object = None, evals: list[str] | None = None,
+               no_failing_test: str | None = None) -> dict:
+    return {"branch": branch, "head": head, "head_date": head_date, "check": None, "tests": tests, "evals": evals,
+            "no_failing_test": no_failing_test}
 
 
 def set_state(item: dict, state: str, reason: str | None, detail: str | None = None) -> None:
